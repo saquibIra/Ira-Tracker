@@ -18,6 +18,7 @@ import {
   safeColor,
   score,
   search,
+  versionLabel,
   type CaptureView,
   type EntryView,
   type Item,
@@ -244,5 +245,17 @@ describe("afterTurnOn", () => {
     const r = afterTurnOn({ server_ready: false, permission: "granted" });
     expect(r).toMatchObject({ error: true, close: false });
     expect(r.text).toContain("not configured");
+  });
+});
+
+describe("versionLabel", () => {
+  it("names the app and its version", () => {
+    expect(versionLabel("0.3.3")).toBe("Time Pilot 0.3.3");
+    expect(versionLabel(" 1.10.0-beta.1 ")).toBe("Time Pilot 1.10.0-beta.1");
+  });
+  it("shows nothing for a missing or odd version", () => {
+    expect(versionLabel(undefined)).toBe("");
+    expect(versionLabel("")).toBe("");
+    expect(versionLabel("<b>1</b>")).toBe("");
   });
 });

@@ -286,3 +286,9 @@ export function aiName(provider: string | null | undefined): string {
 
 /** "1 minute", "5 minutes". */
 export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Footer text with the installed version ("Time Pilot 0.3.3"); empty if it looks wrong. */
+export const versionLabel = (version: string | null | undefined): string => {
+  const v = (version ?? "").trim();
+  return /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(v) ? `Time Pilot ${v}` : "";
+};

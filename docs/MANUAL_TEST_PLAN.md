@@ -33,7 +33,7 @@ cd tests/e2e && TP_SUPERADMIN_EMAIL=superadmin@timepilot.local TP_SUPERADMIN_PAS
 
 | # | Do this | Expect |
 |---|---------|--------|
-| 1 | Look at the welcome window | Time Pilot mark, name, one-line promise, three points, one **Sign in** button, "Version x.y.z" in the top-right corner (dev builds also show a Server field with `http://localhost:8000`) |
+| 1 | Look at the welcome window | Time Pilot mark, name, one-line promise, three points, one **Sign in** button, "Time Pilot x.y.z" at the bottom (dev builds also show a Server field with `http://localhost:8000`) |
 | 2 | **Sign in** | The default browser opens the Time Pilot sign-in page; the app shows "Waiting for your browser…" with **Cancel** |
 | 3 | **Cancel** in the app | Back to **Sign in**; nothing saved |
 | 4 | **Sign in** again; sign in as the engineer in the browser | The browser shows "You're signed in"; the app window closes and the auto-tracking window opens (no consent screen in the browser: Time Pilot's own app) |
@@ -51,6 +51,7 @@ cd tests/e2e && TP_SUPERADMIN_EMAIL=superadmin@timepilot.local TP_SUPERADMIN_PAS
 | 9 | ⌘⇧T → **Tab** to the description field → type `ABC-12 login fix` → Enter on `internal meet` | Timer switches to Internal · Meetings with that description; the POS entry ends at the same second (W5) |
 | 10 | ⌘⇧T → click the description under the running timer, change it, press Enter | Description updated while running (W5) |
 | 11 | Paste a multi-line text into a description | Saved as one line (max 500 characters) |
+| 11b | Look at the bottom of the quick switcher, the auto-tracking window and the review | Each shows "Time Pilot x.y.z", the same version as the tray menu |
 | 12 | Click the tray icon | Menu: status, **Stop timer**, up to 5 recent project/task pairs, Quick switch, Sign out, the greyed-out version ("Time Pilot x.y.z"), Quit (W3) |
 | 13 | Click a recent item | Timer switches to it in one click (W3) |
 | 14 | Menu → **Stop timer** | Icon turns grey; tooltip "Time Pilot — stopped" |
@@ -146,7 +147,7 @@ Reminders (W11), ticket keys and calendar suggestions (W13–W14), auto-tracking
 
 ## Reporting a problem
 
-Note the step number, the app version (tray menu, above **Quit**), what you expected and what happened. Useful extra detail:
+Note the step number, the app version (bottom of any window, or the tray menu above **Quit**), what you expected and what happened. Useful extra detail:
 
 ```bash
 # desktop app's local queue (unsynced rows have dirty=1; rejected rows have an error)

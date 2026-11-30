@@ -33,10 +33,21 @@ import {
   plural,
   safeColor,
   search,
+  versionLabel,
 } from "./lib";
 
 const win = getCurrentWindow();
 const app = document.getElementById("app")!;
+
+/** Fills the window's `.app-version` footer, so people can see which version runs. */
+function showVersion(): void {
+  getVersion()
+    .then((v) => {
+      const text = versionLabel(v);
+      document.querySelectorAll<HTMLElement>(".app-version").forEach((el) => (el.textContent = text));
+    })
+    .catch(() => {});
+}
 
 // ---------- idle prompt (W6/W7) ----------
 
@@ -145,10 +156,12 @@ async function renderAuto() {
       <p id="msg" class="notice" role="status"></p>
       <p id="err" class="error"></p>
       <div class="actions">
+        <span class="app-version"></span>
         <button id="off" class="secondary">Turn off</button>
         <button id="on" class="primary">I agree, turn on auto-tracking</button>
       </div>
     </div>`;
+  showVersion();
   const err = document.getElementById("err")!;
   const msg = document.getElementById("msg")!;
   const on = document.getElementById("on") as HTMLButtonElement;
@@ -300,11 +313,13 @@ async function renderReview() {
         </div>
       </div>
       <footer>
+        <span class="app-version muted"></span>
         <span id="note" class="muted grow"></span>
         <button id="submit" class="primary">Submit day</button>
       </footer>
       <p id="err" class="error"></p>
     </div>`;
+  showVersion();
   const err = document.getElementById("err")!;
   const rowsEl = document.getElementById("rows")!;
   const picker = document.getElementById("picker")!;
@@ -740,7 +755,6 @@ function renderLogin() {
   const baked = bakedServer(import.meta.env.VITE_TIMEPILOT_SERVER_URL);
   app.innerHTML = `
     <div class="welcome">
-      <p class="version" id="version"></p>
       <div class="brand">
         ${MARK_SVG}
         <h1>Time Pilot</h1>
@@ -760,6 +774,7 @@ function renderLogin() {
         <button id="go" class="primary-btn" type="button">Sign in</button>
         <button id="cancel" class="link-btn" type="button" hidden>Cancel</button>
         <p class="fine" id="fine">Opens your browser to sign in with your Time Pilot account.</p>
+        <p class="fine app-version"></p>
       </div>
     </div>`;
   const err = document.getElementById("err")!;
@@ -772,9 +787,7 @@ function renderLogin() {
   const orgs = document.getElementById("orgs")!;
   url.value = baked || defaultServer(undefined);
   serverRow.hidden = Boolean(baked); // only development builds choose a server
-  getVersion()
-    .then((v) => (document.getElementById("version")!.textContent = `Version ${v}`))
-    .catch(() => {});
+  showVersion();
 
   const idle = () => {
     go.disabled = false;
@@ -848,8 +861,10 @@ function renderSwitcher() {
         <span><kbd>↑↓</kbd> select</span><span><kbd>↵</kbd> start</span>
         <span><kbd>Tab</kbd> description</span><span><kbd>Esc</kbd> close</span>
         <span id="sync" class="sync"></span>
+        <span class="app-version"></span>
       </div>
     </div>`;
+  showVersion();
 
   const q = document.getElementById("q") as HTMLInputElement;
   const desc = document.getElementById("desc") as HTMLInputElement;

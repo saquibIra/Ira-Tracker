@@ -58,7 +58,6 @@ kbd { font-family: inherit; border: 1px solid var(--line); border-radius: 4px; p
 .welcome .server { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .welcome .server input { padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; }
 .welcome .fine { font-size: 12px; color: var(--muted); text-align: center; margin: 0; }
-.welcome .version { position: fixed; top: 10px; right: 14px; margin: 0; font-size: 11px; color: var(--muted); }
 .welcome [hidden] { display: none; }
 .primary-btn {
   padding: 11px; border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent);
@@ -266,3 +265,7 @@ kbd { font-family: inherit; border: 1px solid var(--line); border-radius: 4px; p
 .nudge { display: flex; align-items: center; gap: 10px; height: 100%; padding: 12px 14px; border: 1px solid var(--line); }
 .nudge .grow { display: flex; flex-direction: column; gap: 2px; }
 .nudge .muted { font-size: 12px; }
+
+/* installed version at the bottom of each window ("Time Pilot 0.3.3") */
+.app-version { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.actions .app-version { margin-right: auto; align-self: center; }
