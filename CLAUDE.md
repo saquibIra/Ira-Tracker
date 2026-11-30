@@ -111,6 +111,89 @@ Rust is installed via rustup; run `source ~/.cargo/env` in a fresh shell if `car
 - Local release builds: sign with the local self-signed identity "Ira Tracker Local Signing" (its name predates the rename; it lives only in this Mac's login keychain): `APPLE_SIGNING_IDENTITY="Ira Tracker Local Signing" npm run tauri build -- --bundles app`. macOS ties Screen Recording to the signature; real releases need Apple Developer ID signing (W15).
 - Screen Recording (macOS) is granted per binary and identifier; the rename to `com.timepilot.desktop` means everyone allows it once more.
 - Only one desktop instance runs (single-instance plugin). Stop dev before testing a release build.
+- The API answers 403 "Your email address is not verified" for an account that never opened its set-password link (`email_verified_at` is null), including its personal access tokens.
+- Projects created through the API are private unless the request sends `is_public: true`; the visible-by-default patch only changes the web form.
+- zsh's `echo` turns `\U`, `\n` and similar sequences in PHP class names (`\App\Models\User`) into other characters: write tinker snippets with a quoted heredoc (`<<'PHP'`).
+
+## Decisions and history (not in the code)
+
+- **31 Oct 2026:** Arvind's requirements document (W1–W15, R1–R6) is the source of truth for features.
+- **2 Nov:** working rules from the project owner. Build only what the requirements ask; when asked for something extra, check it against them and say so. Do engineering quality (tests, security, CI, performance, docs/STATUS.md) without waiting to be asked.
+- **19 Nov:** Arvind approved AI auto-tracking from screenshots (AT1–AT8), replacing the document's "no screenshots" rule. Engineers see their own screenshots in the review; screenshots stay on their computer (3 days) and are never stored on the server. Not built, **ask first:** showing screenshots on the web, which would mean storing them on the server.
+- **20–24 Nov:** the Google Cloud plan was dropped because billing could not be linked. Production runs on the client's Ubuntu server at tracker.aasnatech.com (DNS at GoDaddy; Caddy gets and renews the Let's Encrypt certificate).
+- **24 Nov:**
+  - AI provider Gemini (AI Studio key, Developer API). It is not cheaper than Claude Haiku, but both cost cents per engineer per month, and Claude stays selectable.
+  - **No work hours:** people track whenever they work (consent v4). This replaces the 19 Nov "work hours only" privacy term; Arvind still has to be told.
+- **25 Nov:** pivot to **Time Pilot**, a commercial SaaS (TP1–TP13).
+  - A solidtime fork with the AGPL source link; the platform was empty at launch.
+  - No "IRA" names anywhere; only the local signing identity keeps the old name.
+  - The old Ira Tracker stack was deleted on 26 Nov. Its final backup is on the server in `/opt/timepilot-data/legacy-ira-tracker/`.
+- **26 Nov:**
+  - **Email off** by the project owner's decision: admins copy and send links. The server's network blocks outgoing SMTP.
+  - A Brevo account exists. The project owner holds its keys; its IP allow-list is on and does not yet include the server.
+  - Real email later means an HTTPS email API (Brevo) or the hosting provider opening port 587.
+  - The Gemini key was rotated (the old one is revoked), and desktop 0.3.1 was released for Mac and Windows.
+- **30 Nov:** the Gemini project's prepaid credit ran out ("Your prepayment credits are depleted"), and the billing admin is topping it up.
+  - Until then every AI call fails and the service pauses AI for 10 minutes at a time.
+  - Desktop apps still use learned windows and keywords; anything else becomes "Needs review".
+  - No organization had keywords set up yet.
+  - Screenshot classification has not been checked live since 24 Nov (see the check below).
+  - From the first release after 0.3.1, the desktop app shows its version (tray menu above Quit, sign-in window).
+
+## Production operations (not in the code)
+
+- **Access:** SSH to the server's admin user with a key the project owner holds. Never write the server IP, user or key file name into this repository (it is public).
+- **Network:**
+  - Outbound HTTPS works, but GitHub, ghcr.io and PyPI are unreachable (Docker Hub and npm work), and SMTP is blocked.
+  - Hence: code is rsynced and the web image is built on the server.
+  - The Autotrack image is built on the Mac (linux/amd64) and shipped.
+  - Windows installers are downloaded on the Mac and copied up.
+- **Layout:**
+  - Code: `/opt/time-pilot`.
+  - Data: `/opt/timepilot-data`. It is root only, so use `sudo` with absolute paths and never `cd` into it as the normal user.
+  - Compose project `timepilot`; installers in `/opt/timepilot-data/downloads/`; nightly backups in `/opt/timepilot-data/backups/`.
+  - The Super Admin's first password is in `/opt/timepilot-data/admin-credentials.txt`.
+- **Before every deploy:** run `sudo /opt/time-pilot/deploy/linux/backup.sh` on the server.
+- **Look at or fix data:** pipe a PHP snippet into tinker. Write it with a quoted heredoc and run:
+  ```bash
+  ssh … 'cd /opt/time-pilot/deploy/linux && sudo docker compose -p timepilot exec -T scheduler sh -c '"'"'php artisan tinker --execute="$(cat)"'"'"'' < snippet.php
+  ```
+- **Production e2e:**
+  - Run with `TP_BASE_URL=https://tracker.aasnatech.com TP_AUTOTRACK_URL=https://tracker.aasnatech.com/autotrack` and the Super Admin login.
+  - Afterwards delete the `tp-*@example.com` users with `DeletionService::deleteUser`, which also deletes the organizations they own.
+- **AI health:**
+  - `/autotrack/healthz` shows `ai_error` only after a real call has failed; it never calls the AI itself.
+  - The Autotrack database (`/data/autotrack.db` in the container, table `usage`) records every AI call: time, model, outcome, `has_image`, tokens and latency.
+- **AI billing:** AI Studio uses prepaid credit, and when it runs out all AI stops (see 30 Nov). Keep auto-reload on or watch the balance. `server/autotrack/README.md` lists the provider errors.
+- **Checking screenshot classification live:**
+  1. Create a temporary organization (`TimePilotOnboardingService::createOrganizationWithAdmin`) and set its admin's `email_verified_at`.
+  2. Create a token for that admin with `createToken('…', ['*'])`, and add clients and projects through the API.
+  3. Render made-up app screens (never a real screen). Convert them to the app's format (grayscale JPEG, 1568 px, quality 60) with `sips -s format jpeg -s formatOptions 60 --matchTo '/System/Library/ColorSync/Profiles/Generic Gray Profile.icc'`.
+  4. POST each one to `/autotrack/v1/classify` with `X-TimePilot-Org`, the app name, a title that does not name the project, and the image.
+  5. Send the same titles without the image as a control.
+  6. Delete the test user afterwards.
+
+## Releasing the desktop app
+
+1. Bump the version in `widget/package.json`, `widget/package-lock.json` (the top two entries), `widget/src-tauri/Cargo.toml`, `Cargo.lock` and `tauri.conf.json`. Commit `widget: release x.y.z` and merge up to `main`.
+2. Push the tag `vx.y.z`. The "Release (Windows)" workflow builds `TimePilot-windows.exe` and attaches it to the GitHub release. It needs the repository variable `TIMEPILOT_SERVER_URL` (the production URL) and fails without it.
+3. **Mac:** run `TIMEPILOT_SERVER_URL=https://tracker.aasnatech.com scripts/release-mac.sh` on the Mac that holds the "Ira Tracker Local Signing" identity; with `PUBLISH_HOST`/`PUBLISH_KEY` it also uploads.
+   - Only that identity keeps people's Screen Recording permission across updates, and it exists only in that Mac's login keychain. If it is lost, everyone allows Screen Recording again.
+   - An Apple Developer ID fixes this (W15).
+4. Copy the Windows installer from the GitHub release to `/opt/timepilot-data/downloads/`. Check that the sha256 of both files served at `https://tracker.aasnatech.com/download/` matches what was built.
+5. People install the new version over the old one.
+
+On the build Mac `gh` is not installed. The git credential (an OAuth token with repo and workflow scopes) works for the GitHub REST API.
+
+## Open items (30 Nov 2026)
+
+- **Gemini:** after the credit is topped up, run the screenshot check and record the result in docs/STATUS.md.
+- **Keywords:** organization admins should add project keywords on the settings page (`/autotrack/admin/`). They classify without the AI and also help it.
+- **Super Admin:** change the first password and delete any copy of it.
+- **Tell Arvind:** no work hours, the Time Pilot pivot and email off. He should update the requirements document with the AT change.
+- **Email:** see 26 Nov.
+- **Next features:** W15 (signed auto-update), W11 (reminders), R1–R6 (reconciliation).
+- **Known gaps:** R5 cannot block edits in the web UI; Cmd+Shift+T clashes with "reopen closed tab" in browsers.
 
 ## Git workflow
 

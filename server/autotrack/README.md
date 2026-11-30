@@ -65,6 +65,7 @@ Production logs: [docs/DEPLOY_LINUX.md](../../docs/DEPLOY_LINUX.md#logs).
 
 - **"API key not valid"** (Gemini): wrong or revoked `GEMINI_API_KEY`. Fix `.env` and restart the service.
 - **"RESOURCE_EXHAUSTED"** (Gemini): quota or free-tier limit reached; check billing in Google AI Studio.
+- **"Your prepayment credits are depleted"** (Gemini): the AI Studio project's prepaid credit is used up; add credit (or turn on auto-reload) at https://ai.studio/projects → Billing. The service pauses AI calls for 10 minutes after each such error and recovers by itself once credit is back.
 - **"Your credit balance is too low…"** (Claude): add credits in the Anthropic Console under Plans & Billing.
 - **"invalid x-api-key"** (Claude): wrong or revoked `ANTHROPIC_API_KEY`. Fix `.env` and restart the service.
 - **"model: … not found"**: the account has no access to that model. Change `TIMEPILOT_AI_MODEL` or `TIMEPILOT_AI_ESCALATION_MODEL`.

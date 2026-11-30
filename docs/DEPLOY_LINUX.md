@@ -53,7 +53,7 @@ Email is off: messages are only written to the log, and the Super Admin and the 
 
 ## AI key
 
-Create a Gemini API key at https://aistudio.google.com in a Google project **with billing** (on the free tier, Google may use what is sent, including screenshots, to improve its products). Deploy with `GEMINI_API_KEY_FILE=<file>`. Without a key, auto-tracking works from project keywords and learned windows only. Claude instead: `TIMEPILOT_AI_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` in `/opt/timepilot-data/autotrack.env`.
+Create a Gemini API key at https://aistudio.google.com in a Google project **with billing** (on the free tier, Google may use what is sent, including screenshots, to improve its products). Billing there is prepaid: when the credit runs out every AI call fails ("Your prepayment credits are depleted"), so turn on auto-reload or watch the balance. `/autotrack/healthz` shows the error only after a call has failed. Deploy with `GEMINI_API_KEY_FILE=<file>`. Without a key, auto-tracking works from project keywords and learned windows only. Claude instead: `TIMEPILOT_AI_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` in `/opt/timepilot-data/autotrack.env`.
 
 ## Settings
 
