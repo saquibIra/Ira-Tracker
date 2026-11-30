@@ -169,6 +169,14 @@ if ! docker image inspect time-pilot/autotrack:latest >/dev/null 2>&1; then comp
 compose up -d --remove-orphans --no-build
 if [ -n "$RECREATE_WEB" ]; then compose up -d --force-recreate app scheduler queue; fi
 if [ -n "$RECREATE_AUTOTRACK" ]; then compose up -d --force-recreate autotrack; fi
+# Caddy reads the Caddyfile only when it starts, and the bind-mounted file is replaced on
+# every deploy (rsync), so a running Caddy keeps the old one: restart it when it changed.
+caddy_sum="$(sha256sum "$HERE/Caddyfile" | cut -d' ' -f1)"
+if [ "$caddy_sum" != "$(cat "$DATA/caddyfile.sha256" 2>/dev/null || true)" ]; then
+  log "Caddyfile changed: restarting Caddy"
+  compose up -d --force-recreate caddy
+  printf '%s\n' "$caddy_sum" >"$DATA/caddyfile.sha256"
+fi
 
 for _ in $(seq 1 60); do
   compose exec -T database pg_isready -q -U "$DB_USERNAME" && break
