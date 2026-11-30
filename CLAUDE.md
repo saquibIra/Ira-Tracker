@@ -139,6 +139,7 @@ Rust is installed via rustup; run `source ~/.cargo/env` in a fresh shell if `car
   - No organization had keywords set up yet.
   - Screenshot classification has not been checked live since 24 Nov (see the check below).
   - Desktop 0.3.2 released: the app shows its version (tray menu above Quit, sign-in window).
+  - Updating a Mac with 0.3.2 went wrong: the copy in Applications stayed 0.3.1. Two Time Pilot disk images were open at once, and both held 0.3.1, which a browser reusing an old copy of the fixed-name installer would explain. Fix in 0.3.3: the version at the bottom of every window, `Cache-Control: no-cache` on `/download/`, "Latest version" on the download page (from `version.txt`), and update steps on the page and in docs/INSTALL.md.
 
 ## Production operations (not in the code)
 
@@ -180,8 +181,8 @@ Rust is installed via rustup; run `source ~/.cargo/env` in a fresh shell if `car
 3. **Mac:** run `TIMEPILOT_SERVER_URL=https://tracker.aasnatech.com scripts/release-mac.sh` on the Mac that holds the "Ira Tracker Local Signing" identity; with `PUBLISH_HOST`/`PUBLISH_KEY` it also uploads.
    - Only that identity keeps people's Screen Recording permission across updates, and it exists only in that Mac's login keychain. If it is lost, everyone allows Screen Recording again.
    - An Apple Developer ID fixes this (W15).
-4. Copy the Windows installer from the GitHub release to `/opt/timepilot-data/downloads/`. Check that the sha256 of both files served at `https://tracker.aasnatech.com/download/` matches what was built.
-5. People install the new version over the old one.
+4. Copy the Windows installer from the GitHub release to `/opt/timepilot-data/downloads/`, and write the version (one line, `x.y.z`) to `/opt/timepilot-data/downloads/version.txt`; the download page shows it as "Latest version". Check that the sha256 of both files served at `https://tracker.aasnatech.com/download/` matches what was built.
+5. People update as the download page and docs/INSTALL.md describe: quit the app, eject older Time Pilot disks (Mac), replace the app, then check the version at the bottom of its windows.
 
 On the build Mac `gh` is not installed. The git credential (an OAuth token with repo and workflow scopes) works for the GitHub REST API.
 

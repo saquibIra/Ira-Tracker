@@ -32,6 +32,12 @@ That's it. The tray icon turns teal when a timer runs, and switching between pro
 - **Pick by hand:** **⌘⇧T** (Mac) or **Ctrl+Shift+T** (Windows). Auto-tracking follows your choice for 30 minutes.
 - **Submit:** in the evening a reminder asks you to check and **Submit** your day.
 
+## Updating to a new version
+
+1. Quit Time Pilot: click its icon in the menu bar (Mac) or tray (Windows) and choose **Quit Time Pilot**.
+2. **Mac:** if Finder still shows an older **Time Pilot** disk in its sidebar, eject it first (⏏); otherwise you may copy the old app again. Open the new download, drag **Time Pilot** into **Applications** and choose **Replace**. **Windows:** run the new installer.
+3. Open Time Pilot. Its version is at the bottom of its windows and in the tray menu; it should match **Latest version** on the download page. Your sign-in, settings and tracked time stay as they were.
+
 ## Privacy
 
 - **When:** a small grayscale screenshot every 5 minutes while tracking.
@@ -41,4 +47,4 @@ That's it. The tray icon turns teal when a timer runs, and switching between pro
 
 ## Problems?
 
-Tray → **Open logs folder**, then send `time-pilot.log` to your admin. It contains no screenshots or window titles. Your app version is in the tray menu, just above **Quit Time Pilot**.
+Tray → **Open logs folder**, then send `time-pilot.log` to your admin. It contains no screenshots or window titles. Your app version is at the bottom of the app's windows and in the tray menu, just above **Quit Time Pilot**.

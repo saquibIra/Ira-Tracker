@@ -87,4 +87,4 @@ TIMEPILOT_SERVER_URL=https://tracker.aasnatech.com PUBLISH_HOST=<user>@<server-i
   PUBLISH_KEY=<ssh-key.pem> scripts/release-mac.sh
 ```
 
-**Windows:** pushing a tag `v*` builds the installer on GitHub Actions and attaches `TimePilot-windows.exe` to the release; copy it to `/opt/timepilot-data/downloads/`. People install from `https://<domain>/download/` ([INSTALL.md](INSTALL.md)).
+**Windows:** pushing a tag `v*` builds the installer on GitHub Actions and attaches `TimePilot-windows.exe` to the release; copy it to `/opt/timepilot-data/downloads/`. Also write the version into `/opt/timepilot-data/downloads/version.txt` (one line, e.g. `0.3.3`): the download page shows it as **Latest version**. The download files are served with `Cache-Control: no-cache`, so browsers always check for a newer installer. People install from `https://<domain>/download/` ([INSTALL.md](INSTALL.md)).

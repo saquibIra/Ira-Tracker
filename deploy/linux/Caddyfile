@@ -10,9 +10,14 @@
 		reverse_proxy autotrack:8010
 	}
 
-	# Desktop app installers and the download page (no directory listing).
+	# Desktop app installers and the download page (no directory listing). The installers
+	# keep their names across releases, so browsers must check for a newer file every
+	# time (no-cache) instead of reusing an old download. The page shows the version from
+	# version.txt, which is uploaded together with the installers (templates).
 	handle_path /download/* {
 		root * /srv/downloads
+		header Cache-Control "no-cache"
+		templates
 		file_server
 	}
 
