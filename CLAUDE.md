@@ -140,6 +140,7 @@ Rust is installed via rustup; run `source ~/.cargo/env` in a fresh shell if `car
   - Screenshot classification has not been checked live since 24 Nov (see the check below).
   - Desktop 0.3.2 released: the app shows its version (tray menu above Quit, sign-in window).
   - Updating a Mac with 0.3.2 went wrong: the copy in Applications stayed 0.3.1. Two Time Pilot disk images were open at once, and both held 0.3.1, which a browser reusing an old copy of the fixed-name installer would explain. Fix in 0.3.3: the version at the bottom of every window, `Cache-Control: no-cache` on `/download/`, "Latest version" on the download page (from `version.txt`), and update steps on the page and in docs/INSTALL.md.
+  - Then 0.3.3 came out as 0.3.1 again: Chrome handed out its saved copy of `TimePilot-mac.dmg` (the download was byte-identical to 0.3.1, 5 minutes after the server switched to 0.3.3). A copy saved before `no-cache` existed is still "fresh" for hours. Fix: the download links carry the version (`TimePilot-mac.dmg?v=0.3.3`, from `version.txt`), so every release has new addresses.
 
 ## Production operations (not in the code)
 

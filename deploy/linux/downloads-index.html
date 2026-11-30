@@ -1,4 +1,7 @@
 <!doctype html>
+{{- /* Installer version from version.txt (uploaded with the installers). The download links carry it, so every release */ -}}
+{{- /* has new addresses and no browser can hand out an installer it saved earlier. Only a plain version is used. */ -}}
+{{- $v := "" -}}{{- if fileExists "version.txt" -}}{{- $raw := trim (include "version.txt") -}}{{- if regexMatch "^[0-9]+[.][0-9]+[.][0-9]+$" $raw -}}{{- $v = $raw -}}{{- end -}}{{- end -}}
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -39,10 +42,10 @@
     <h1>Your time, tracked to the right project. Automatically.</h1>
     <p class="lead">The Time Pilot desktop app recognises which project you work on, so you don't start and stop timers. At the end of the day you check your time and submit it.</p>
     <div class="buttons">
-      <a class="btn" href="TimePilot-mac.dmg">Download for Mac</a>
-      <a class="btn alt" href="TimePilot-windows.exe">Download for Windows</a>
+      <a class="btn" href="TimePilot-mac.dmg{{if $v}}?v={{$v}}{{end}}">Download for Mac</a>
+      <a class="btn alt" href="TimePilot-windows.exe{{if $v}}?v={{$v}}{{end}}">Download for Windows</a>
     </div>
-    {{if fileExists "version.txt"}}<p class="version">Latest version: {{trim (include "version.txt")}}</p>{{end}}
+    {{if $v}}<p class="version">Latest version: {{$v}}</p>{{end}}
   </div>
 </header>
 
