@@ -138,7 +138,7 @@ Rust is installed via rustup; run `source ~/.cargo/env` in a fresh shell if `car
   - Desktop apps still use learned windows and keywords; anything else becomes "Needs review".
   - No organization had keywords set up yet.
   - Screenshot classification has not been checked live since 24 Nov (see the check below).
-  - From the first release after 0.3.1, the desktop app shows its version (tray menu above Quit, sign-in window).
+  - Desktop 0.3.2 released: the app shows its version (tray menu above Quit, sign-in window).
 
 ## Production operations (not in the code)
 
