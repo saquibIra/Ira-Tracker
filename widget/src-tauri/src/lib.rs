@@ -359,6 +359,14 @@ fn refresh_tray(app: &AppHandle) -> tauri::Result<()> {
     } else {
         menu.text("signin", "Sign in…")
     };
+    // The installed version, for support ("which version do you have?").
+    let version = MenuItemBuilder::with_id(
+        "version",
+        format!("Time Pilot {}", app.package_info().version),
+    )
+    .enabled(false)
+    .build(app)?;
+    let menu = menu.separator().item(&version);
     tray.set_menu(Some(menu.text("quit", "Quit Time Pilot").build()?))?;
     tray.set_icon(Some(tray_icon(s.running.is_some())))?;
     update_tooltip(app);

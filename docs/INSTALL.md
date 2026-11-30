@@ -41,4 +41,4 @@ That's it. The tray icon turns teal when a timer runs, and switching between pro
 
 ## Problems?
 
-Tray → **Open logs folder**, then send `time-pilot.log` to your admin. It contains no screenshots or window titles.
+Tray → **Open logs folder**, then send `time-pilot.log` to your admin. It contains no screenshots or window titles. Your app version is in the tray menu, just above **Quit Time Pilot**.

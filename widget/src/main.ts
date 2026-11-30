@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -739,6 +740,7 @@ function renderLogin() {
   const baked = bakedServer(import.meta.env.VITE_TIMEPILOT_SERVER_URL);
   app.innerHTML = `
     <div class="welcome">
+      <p class="version" id="version"></p>
       <div class="brand">
         ${MARK_SVG}
         <h1>Time Pilot</h1>
@@ -770,6 +772,9 @@ function renderLogin() {
   const orgs = document.getElementById("orgs")!;
   url.value = baked || defaultServer(undefined);
   serverRow.hidden = Boolean(baked); // only development builds choose a server
+  getVersion()
+    .then((v) => (document.getElementById("version")!.textContent = `Version ${v}`))
+    .catch(() => {});
 
   const idle = () => {
     go.disabled = false;

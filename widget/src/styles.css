@@ -58,6 +58,7 @@ kbd { font-family: inherit; border: 1px solid var(--line); border-radius: 4px; p
 .welcome .server { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .welcome .server input { padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; }
 .welcome .fine { font-size: 12px; color: var(--muted); text-align: center; margin: 0; }
+.welcome .version { position: fixed; top: 10px; right: 14px; margin: 0; font-size: 11px; color: var(--muted); }
 .welcome [hidden] { display: none; }
 .primary-btn {
   padding: 11px; border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent);

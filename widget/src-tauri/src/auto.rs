@@ -5,7 +5,8 @@
 //! 1. the learned cache (earlier AI answers for this window, the user's corrections),
 //! 2. the admin's project keywords (repo names, ticket prefixes, customer names),
 //! 3. only if both fail, and at most once per capture interval: a small grayscale
-//!    screenshot sent to the Autotrack service, which asks Claude. The image is never stored.
+//!    screenshot sent to the Autotrack service, which asks the AI (Gemini or Claude, set
+//!    on the server) and also gives it the keywords. The image is not stored there.
 //!
 //! `Engine` turns those observations into timer switches with hysteresis (a new
 //! project must hold for `min_switch_secs`) and backdates each switch to when the work
