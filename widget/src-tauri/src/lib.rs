@@ -9,6 +9,7 @@ mod idle;
 mod input;
 mod oauth;
 mod review;
+mod secret;
 mod shots;
 
 use api::{Api, ApiError, Catalog, Config};
@@ -24,9 +25,6 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWin
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tokio::sync::Notify;
 
-const KEYRING_SERVICE: &str = "com.timepilot.desktop";
-/// Keychain entry holding the signed-in session (OAuth access and refresh token).
-const KEYRING_USER: &str = "session";
 const TRAY_ID: &str = "main";
 const SWITCHER: &str = "switcher";
 const LOGIN: &str = "login";
@@ -647,8 +645,7 @@ fn cancel_sign_in(st: State<AppState>) {
 
 fn save_session(s: &oauth::Session) -> Result<(), String> {
     let json = serde_json::to_string(s).map_err(|e| e.to_string())?;
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .and_then(|k| k.set_password(&json))
+    secret::save(&secret::Keychain(secret::SERVICE), &json, secret::MAX_PART)
         .map_err(|e| format!("Could not save the sign-in to the keychain: {e}"))
 }
 
@@ -764,9 +761,7 @@ fn sign_out(app: AppHandle) -> Result<(), String> {
     *st.policy.lock().unwrap() = ai::Policy::default();
     *st.hints.lock().unwrap() = Vec::new();
     shots::delete_all(&st);
-    if let Ok(k) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
-        let _ = k.delete_credential();
-    }
+    secret::delete(&secret::Keychain(secret::SERVICE));
     *st.session.lock().unwrap() = None;
     st.session_expired.store(false, SeqCst);
     *st.cfg.lock().unwrap() = None;
@@ -953,10 +948,7 @@ async fn ticker(app: AppHandle) {
 // ---------- app ----------
 
 fn load_session() -> Option<oauth::Session> {
-    let json = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .ok()?
-        .get_password()
-        .ok()?;
+    let json = secret::load(&secret::Keychain(secret::SERVICE))?;
     serde_json::from_str(&json).ok()
 }
 
