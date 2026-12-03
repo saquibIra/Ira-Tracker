@@ -1,9 +1,13 @@
 name: CI
 
+# Every commit is tested once, on develop (or in a pull request). staging and main only
+# fast-forward to commits that already passed here, so running again there would build
+# the same code twice more. Run it by hand (Actions -> CI -> Run workflow) if needed.
 on:
   push:
-    branches: [main, staging, develop]
+    branches: [develop]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   widget:

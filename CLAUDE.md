@@ -208,5 +208,6 @@ On the build Mac `gh` is not installed. The git credential (an OAuth token with 
 
 - Branches: `main` (released) ← `staging` (pilot/release candidate) ← `develop` (integration) ← `feature/<name>`.
 - Work on a `feature/*` branch from `develop`; merge into `develop`. Never commit directly to `main` or `staging`.
+- CI runs once per commit: on `develop` pushes and pull requests (and by hand). Wait for it to pass on `develop`, then fast-forward `staging` and `main` to that same commit; they are not tested again. Release tags `v*` run only the Windows installer build.
 - Commit messages: imperative, prefixed with the area, e.g. `widget: ...`, `web: ...`, `autotrack: ...`, `deploy: ...`, `docs: ...`. Reference requirement IDs where relevant.
 - Before committing: `npm run build`, `npm test`, `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test`, the Autotrack tests, and for web changes `docker build server/web` plus the e2e test; update docs/STATUS.md when a requirement changes state.
