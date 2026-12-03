@@ -141,6 +141,10 @@ Rust is installed via rustup; run `source ~/.cargo/env` in a fresh shell if `car
   - Desktop 0.3.2 released: the app shows its version (tray menu above Quit, sign-in window).
   - Updating a Mac with 0.3.2 went wrong: the copy in Applications stayed 0.3.1. Two Time Pilot disk images were open at once, and both held 0.3.1, which a browser reusing an old copy of the fixed-name installer would explain. Fix in 0.3.3: the version at the bottom of every window, `Cache-Control: no-cache` on `/download/`, "Latest version" on the download page (from `version.txt`), and update steps on the page and in docs/INSTALL.md.
   - Then 0.3.3 came out as 0.3.1 again: Chrome handed out its saved copy of `TimePilot-mac.dmg` (the download was byte-identical to 0.3.1, 5 minutes after the server switched to 0.3.3). A copy saved before `no-cache` existed is still "fresh" for hours. Fix: the download links carry the version (`TimePilot-mac.dmg?v=0.3.3`, from `version.txt`), so every release has new addresses.
+- **3 Dec:** Windows 11 **Smart App Control** blocked the 0.3.3 installer outright ("could not verify its publisher"). It has no "Run anyway", unlike SmartScreen, because the Windows build is not code-signed. It accepts only apps signed with a certificate from a trusted provider; self-signed does not count.
+  - Azure Artifact Signing (about $10/month) is open only to organizations in the USA, Canada, the EU and the UK (individuals: USA and Canada), so the practical option from India is an **OV code-signing certificate** from a commercial CA (about $150–300/year, cloud signing so CI can use it).
+  - Once the project owner buys one, sign both the app exe and the NSIS installer in the Release (Windows) workflow (Tauri `bundle.windows.signCommand`).
+  - Until then, a PC with Smart App Control on must turn it off. Windows Security → App & browser control → Smart App Control settings; with the April 2026 update it can be turned back on without reinstalling.
 
 ## Production operations (not in the code)
 
@@ -194,6 +198,7 @@ On the build Mac `gh` is not installed. The git credential (an OAuth token with 
 - **Super Admin:** change the first password and delete any copy of it.
 - **Tell Arvind:** no work hours, the Time Pilot pivot and email off. He should update the requirements document with the AT change.
 - **Email:** see 26 Nov.
+- **Windows code signing (W15):** buy an OV certificate (see 3 Dec), then add signing to the release workflow. A Mac Apple Developer ID ($99/year) removes "Open Anyway" the same way.
 - **Next features:** W15 (signed auto-update), W11 (reminders), R1–R6 (reconciliation).
 - **Known gaps:** R5 cannot block edits in the web UI; Cmd+Shift+T clashes with "reopen closed tab" in browsers.
 

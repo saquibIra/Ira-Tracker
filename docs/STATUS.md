@@ -127,6 +127,7 @@ Platforms: the document requires **macOS and Windows** (acceptance criteria) and
 
 - **R5 vs "reconciliation never edits entries":** solidtime has no period lock, so edits in its web UI cannot be blocked. Proposal: snapshot entries at lock time, bill from the snapshot, flag later changes.
 - **"Submit" (W8) and the compliance report** need a `day_submission` table in the reconciliation service (not in the data model table).
+- **Code signing (3 Dec 2026):** Windows 11 Smart App Control blocks the unsigned installer with no way to run it anyway; SmartScreen also warns. Needs a code-signing certificate from a trusted CA: Azure Artifact Signing is not available in India, so an OV certificate with cloud signing (about $150–300/year) is the option; the Mac equivalent is an Apple Developer ID ($99/year). Decision and purchase by the company.
 - **Hotkey:** Cmd+Shift+T is also "reopen closed tab" in browsers; the document makes it the default, so it stays, but it should become configurable.
 
 ## Security review (2 Nov 2026)
