@@ -29,8 +29,9 @@ docker build -t time-pilot/web:dev .        # local; production builds it on the
 | Emails: logo, colours, invitation text and subject | `overlay/resources/views/...`, patches |
 | Admin panel brand | patch to `AdminPanelProvider.php` |
 | AGPL source link | `/source` route (`TIMEPILOT_SOURCE_URL`, set by the installer) |
+| Runaway desktop timers: the app reports its running timer; silent ones are ended at the last report, continued if the app was only offline | `TimePilotTimeEntrySeenController.php` (+ route patch to `routes/api.php`), `TimePilotStopStaleTimers.php` (+ schedule patch to `app/Console/Kernel.php`), migration `2026_12_05_000001_add_timepilot_presence_to_time_entries.php` (the Dockerfile copies `overlay/database/migrations`) |
 
-Settings (in `laravel.env`): `APP_NAME`, `TIMEPILOT_FIRST_PARTY_CLIENTS` (set by the installer), `TIMEPILOT_SOURCE_URL`, `TIMEPILOT_ADMIN_INVITE_DAYS` (7), `TIMEPILOT_JOIN_LINK_MINUTES` (120).
+Settings (in `laravel.env`): `APP_NAME`, `TIMEPILOT_FIRST_PARTY_CLIENTS` (set by the installer), `TIMEPILOT_SOURCE_URL`, `TIMEPILOT_ADMIN_INVITE_DAYS` (7), `TIMEPILOT_JOIN_LINK_MINUTES` (120), `TIMEPILOT_STALE_TIMER_MINUTES` (20).
 
 ## Updating solidtime
 

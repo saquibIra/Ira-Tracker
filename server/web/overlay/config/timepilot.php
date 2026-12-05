@@ -27,4 +27,10 @@ return [
      * invitation email link itself is valid for 90 days and can be opened again).
      */
     'join_link_minutes' => (int) env('TIMEPILOT_JOIN_LINK_MINUTES', 120),
+
+    /*
+     * A timer whose desktop app has not reported for this long (laptop closed, shut down,
+     * offline) is ended at the app's last report. The app reports every 5 minutes.
+     */
+    'stale_timer_minutes' => (int) env('TIMEPILOT_STALE_TIMER_MINUTES', 20),
 ];

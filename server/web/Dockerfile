@@ -40,6 +40,8 @@ FROM upstream
 COPY --from=assets --chown=laravel:laravel /src/app /var/www/html/app
 COPY --from=assets --chown=laravel:laravel /src/config /var/www/html/config
 COPY --from=assets --chown=laravel:laravel /src/routes /var/www/html/routes
+# Time Pilot's own migrations only (added next to solidtime's).
+COPY --from=assets --chown=laravel:laravel /src/database/migrations /var/www/html/database/migrations
 COPY --from=assets --chown=laravel:laravel /src/resources/views /var/www/html/resources/views
 COPY --from=assets --chown=laravel:laravel /src/public /var/www/html/public
 LABEL org.opencontainers.image.title="Time Pilot web" \

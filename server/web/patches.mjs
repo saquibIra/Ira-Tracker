@@ -215,6 +215,21 @@ const patches = [
             "            'is_impersonating' => app(ImpersonateManager::class)->isImpersonating(),\n            'timepilot' => ['mail' => \\App\\Service\\TimePilotOnboardingService::mailEnabled()], // Time Pilot\n",
         why: 'share whether email is on',
     },
+    // ---- desktop timers: still running? (auto-stop when the app goes silent) ---------------
+    {
+        file: 'routes/api.php',
+        find: "            Route::delete('/time-entries/{timeEntry}', [TimeEntryController::class, 'destroy'])->name('destroy');\n",
+        replace:
+            "            Route::delete('/time-entries/{timeEntry}', [TimeEntryController::class, 'destroy'])->name('destroy');\n            Route::post('/time-entries/{timeEntry}/timepilot-seen', [\\App\\Http\\Controllers\\Api\\V1\\TimePilotTimeEntrySeenController::class, 'store'])->name('timepilot-seen'); // Time Pilot\n",
+        why: 'desktop app reports its running timer',
+    },
+    {
+        file: 'app/Console/Kernel.php',
+        find: "        $schedule->command('time-entry:send-still-running-mails')\n",
+        replace:
+            "        $schedule->command('timepilot:stop-stale-timers')->everyFiveMinutes()->withoutOverlapping(); // Time Pilot\n\n        $schedule->command('time-entry:send-still-running-mails')\n",
+        why: 'end timers whose desktop app went silent',
+    },
     {
         file: 'routes/api.php',
         find: "            Route::post('/invitations/{invitation}/resend', [InvitationController::class, 'resend'])->name('resend')->middleware('check-organization-blocked');\n",
