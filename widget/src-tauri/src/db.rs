@@ -70,6 +70,12 @@ const MIGRATIONS: &[&str] = &[
             source      TEXT NOT NULL
      );
      CREATE INDEX IF NOT EXISTS capture_taken ON capture(taken_at);",
+    // 5: activity level per entry: seconds the app watched the entry run and seconds with
+    //    keyboard or mouse use (never which keys or where), local until sent to the
+    //    Autotrack service (`activity_dirty`).
+    "ALTER TABLE entry ADD COLUMN observed_secs INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE entry ADD COLUMN active_secs INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE entry ADD COLUMN activity_dirty INTEGER NOT NULL DEFAULT 0;",
 ];
 
 fn migrate(c: &Connection) -> rusqlite::Result<()> {
@@ -99,11 +105,13 @@ pub struct Entry {
     pub source: String,
     pub context: Option<String>,
     pub error: Option<String>,
+    pub observed_secs: i64,
+    pub active_secs: i64,
 }
 
 const COLS: &str = "local_id, remote_id, project_id, task_id, description, start, end, billable, \
                     deleted, rev, create_attempted, source, context, \
-                    CASE WHEN error_rev = rev THEN error END";
+                    CASE WHEN error_rev = rev THEN error END, observed_secs, active_secs";
 
 fn row(r: &Row) -> rusqlite::Result<Entry> {
     Ok(Entry {
@@ -121,6 +129,8 @@ fn row(r: &Row) -> rusqlite::Result<Entry> {
         source: r.get(11)?,
         context: r.get(12)?,
         error: r.get(13)?,
+        observed_secs: r.get(14)?,
+        active_secs: r.get(15)?,
     })
 }
 
@@ -235,55 +245,164 @@ pub fn stop(c: &mut Connection, now: &str) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// W6: takes the away period `[from, to)` out of the running entry `local_id`.
-/// The entry ends at `from` and resumes as a new running entry at `to`. With
-/// `assign`, the away period becomes its own entry on that project/task.
-/// Returns false if that entry is no longer the running one.
-pub fn cut_running(
-    c: &mut Connection,
-    local_id: &str,
-    from: &str,
-    to: &str,
-    assign: Option<(&str, Option<&str>, bool)>,
-) -> rusqlite::Result<bool> {
+/// Away (W6/W7): ends the entry `local_id` at `at`, the moment the person left, if it is
+/// still the running one (never before its start; a zero-length entry is dropped).
+/// Returns false if it was not running any more.
+pub fn stop_running_at(c: &mut Connection, local_id: &str, at: &str) -> rusqlite::Result<bool> {
     let tx = c.transaction()?;
     let Some(r) = running(&tx)?.filter(|r| r.local_id == local_id) else {
         return Ok(false);
     };
-    let from = from.max(r.start.as_str()).to_string();
-    close_running(&tx, &from)?;
-    if let Some((project_id, task_id, billable)) = assign
-        && from.as_str() < to
-    {
+    let at = at.max(r.start.as_str()).to_string();
+    close_running(&tx, &at)?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// End of the latest entry; new timers never start before it.
+pub fn latest_end(c: &Connection) -> rusqlite::Result<Option<String>> {
+    c.query_row("SELECT MAX(end) FROM entry WHERE deleted=0", [], |r| {
+        r.get(0)
+    })
+}
+
+/// First start at or after `at`, other than the entry `except`.
+fn next_start_from(c: &Connection, at: &str, except: &str) -> rusqlite::Result<Option<String>> {
+    c.query_row(
+        "SELECT MIN(start) FROM entry WHERE deleted=0 AND start >= ? AND local_id != ?",
+        [at, except],
+        |r| r.get(0),
+    )
+}
+
+/// Away, "count the time": the stopped entry `local_id` ends at `to` instead, but never
+/// past the start of a later entry. Returns its end, or None if it is gone or running.
+pub fn extend_until(
+    c: &mut Connection,
+    local_id: &str,
+    to: &str,
+) -> rusqlite::Result<Option<String>> {
+    let tx = c.transaction()?;
+    let Some(end) = entry(&tx, local_id)?.and_then(|e| e.end) else {
+        return Ok(None);
+    };
+    let to = match next_start_from(&tx, &end, local_id)? {
+        Some(next) if next.as_str() < to => next,
+        _ => to.to_string(),
+    };
+    if to > end {
         tx.execute(
-            "INSERT INTO entry(local_id, project_id, task_id, start, end, billable)
-             VALUES(?, ?, ?, ?, ?, ?)",
-            params![
-                uuid::Uuid::new_v4().to_string(),
-                project_id,
-                task_id,
-                from,
-                to,
-                billable
-            ],
+            "UPDATE entry SET end=?, dirty=1, rev=rev+1 WHERE local_id=?",
+            params![to, local_id],
         )?;
     }
+    tx.commit()?;
+    Ok(Some(to.max(end)))
+}
+
+/// Away, "assign": `[from, to)` becomes a finished entry of its own, cut short where a
+/// later entry starts. Returns its end, or None if that leaves nothing (or `from` lies
+/// inside another entry).
+pub fn add_finished(
+    c: &mut Connection,
+    e: &NewEntry,
+    from: &str,
+    to: &str,
+) -> rusqlite::Result<Option<String>> {
+    let tx = c.transaction()?;
+    let covered: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM entry WHERE deleted=0 AND start < ? AND (end IS NULL OR end > ?))",
+        [from, from],
+        |r| r.get(0),
+    )?;
+    let to = match next_start_from(&tx, from, "")? {
+        Some(next) if next.as_str() < to => next,
+        _ => to.to_string(),
+    };
+    if covered || to.as_str() <= from {
+        return Ok(None);
+    }
     tx.execute(
-        "INSERT INTO entry(local_id, project_id, task_id, description, start, billable, source, context)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO entry(local_id, project_id, task_id, description, start, end, billable, source, context)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             uuid::Uuid::new_v4().to_string(),
-            r.project_id,
-            r.task_id,
-            r.description,
+            e.project_id,
+            e.task_id,
+            e.description,
+            from,
             to,
-            r.billable,
-            r.source,
-            r.context
+            e.billable,
+            if e.auto { "auto" } else { "manual" },
+            e.context,
         ],
     )?;
     tx.commit()?;
-    Ok(true)
+    Ok(Some(to))
+}
+
+// ---------- activity level ----------
+
+/// Adds to the entry's observed and active seconds. Neither goes below zero and active
+/// never exceeds observed. Local only until sent to the Autotrack service.
+pub fn add_activity(
+    c: &Connection,
+    local_id: &str,
+    observed: i64,
+    active: i64,
+) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE entry SET observed_secs = MAX(0, observed_secs + ?1),
+                          active_secs = MIN(MAX(0, active_secs + ?2), MAX(0, observed_secs + ?1)),
+                          activity_dirty = 1
+         WHERE local_id = ?3",
+        params![observed, active, local_id],
+    )?;
+    Ok(())
+}
+
+/// An entry's activity as sent to the Autotrack service (zero for deleted entries).
+#[derive(Debug, PartialEq)]
+pub struct ActivityRow {
+    pub local_id: String,
+    pub start: String,
+    pub end: Option<String>,
+    pub observed_secs: i64,
+    pub active_secs: i64,
+}
+
+pub fn activity_to_send(c: &Connection, limit: i64) -> rusqlite::Result<Vec<ActivityRow>> {
+    let mut s = c.prepare(
+        "SELECT local_id, start, end,
+                CASE WHEN deleted=1 THEN 0 ELSE observed_secs END,
+                CASE WHEN deleted=1 THEN 0 ELSE active_secs END
+         FROM entry WHERE activity_dirty=1 ORDER BY start LIMIT ?",
+    )?;
+    let rows = s.query_map([limit], |r| {
+        Ok(ActivityRow {
+            local_id: r.get(0)?,
+            start: r.get(1)?,
+            end: r.get(2)?,
+            observed_secs: r.get(3)?,
+            active_secs: r.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// After a successful upload: done, unless the numbers changed meanwhile. A deleted row
+/// that was only kept for this is removed.
+pub fn mark_activity_sent(c: &Connection, sent: &ActivityRow) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE entry SET activity_dirty=0
+         WHERE local_id=? AND (deleted=1 OR (observed_secs=? AND active_secs=?))",
+        params![sent.local_id, sent.observed_secs, sent.active_secs],
+    )?;
+    c.execute(
+        "DELETE FROM entry WHERE local_id=? AND deleted=1 AND dirty=0 AND remote_id IS NULL",
+        [&sent.local_id],
+    )?;
+    Ok(())
 }
 
 /// Disk budget: drops synced, finished entries that started before `before`.
@@ -370,7 +489,13 @@ pub fn mark_rejected(
 
 pub fn remove(c: &Connection, local_id: &str, rev: i64) -> rusqlite::Result<()> {
     c.execute(
-        "DELETE FROM entry WHERE local_id=? AND rev=?",
+        "DELETE FROM entry WHERE local_id=? AND rev=? AND activity_dirty=0",
+        params![local_id, rev],
+    )?;
+    // Deleted on the server, but its activity still has to be reset on the Autotrack
+    // service: kept as a hidden, already-synced row until then (pruned later).
+    c.execute(
+        "UPDATE entry SET dirty=0 WHERE local_id=? AND rev=? AND activity_dirty=1",
         params![local_id, rev],
     )?;
     Ok(())
@@ -479,14 +604,25 @@ pub fn set_entry_description(
 /// Removes an entry. One the server may already have stays queued as a deletion.
 pub fn delete_entry(c: &Connection, local_id: &str) -> rusqlite::Result<bool> {
     let n = c.execute(
-        "DELETE FROM entry WHERE local_id=? AND remote_id IS NULL AND create_attempted=0",
+        "DELETE FROM entry
+         WHERE local_id=? AND remote_id IS NULL AND create_attempted=0 AND observed_secs=0",
+        [local_id],
+    )?;
+    if n == 1 {
+        return Ok(true);
+    }
+    // Never on the server but measured: hidden here; its activity is reset to zero on the
+    // Autotrack service before the row goes.
+    let n = c.execute(
+        "UPDATE entry SET deleted=1, dirty=0, activity_dirty=1, end = COALESCE(end, start)
+         WHERE local_id=? AND deleted=0 AND remote_id IS NULL AND create_attempted=0",
         [local_id],
     )?;
     if n == 1 {
         return Ok(true);
     }
     let n = c.execute(
-        "UPDATE entry SET deleted=1, dirty=1, rev=rev+1,
+        "UPDATE entry SET deleted=1, dirty=1, rev=rev+1, activity_dirty=1,
                 end = COALESCE(end, start)
          WHERE local_id=? AND deleted=0",
         [local_id],
@@ -861,6 +997,159 @@ mod tests {
         s.query_map([], row).unwrap().map(|r| r.unwrap()).collect()
     }
 
+    const T: fn(&str) -> String = |hm| format!("2026-12-05T{hm}:00Z");
+
+    fn running_id(c: &Connection) -> String {
+        running(c).unwrap().unwrap().local_id
+    }
+
+    #[test]
+    fn away_stops_the_timer_when_the_person_left() {
+        let mut c = mem();
+        start(&mut c, "p", None, "", false, &T("09:00")).unwrap();
+        let id = running_id(&c);
+        assert!(stop_running_at(&mut c, &id, &T("10:42")).unwrap());
+        assert!(running(&c).unwrap().is_none());
+        assert_eq!(entry(&c, &id).unwrap().unwrap().end, Some(T("10:42")));
+        assert!(
+            !stop_running_at(&mut c, &id, &T("11:00")).unwrap(),
+            "not running any more"
+        );
+
+        start(&mut c, "p", None, "", false, &T("11:00")).unwrap();
+        let id2 = running_id(&c);
+        assert!(stop_running_at(&mut c, &id2, &T("10:00")).unwrap());
+        assert!(
+            entry(&c, &id2).unwrap().is_none(),
+            "never before the start: nothing left"
+        );
+    }
+
+    #[test]
+    fn counting_away_time_extends_the_entry_up_to_the_next_one() {
+        let mut c = mem();
+        start(&mut c, "p", None, "", false, &T("09:00")).unwrap();
+        let id = running_id(&c);
+        stop_running_at(&mut c, &id, &T("10:00")).unwrap();
+        assert_eq!(
+            extend_until(&mut c, &id, &T("11:00")).unwrap(),
+            Some(T("11:00"))
+        );
+        start(&mut c, "q", None, "", false, &T("11:30")).unwrap();
+        assert_eq!(
+            extend_until(&mut c, &id, &T("12:00")).unwrap(),
+            Some(T("11:30")),
+            "capped by q"
+        );
+        let q = running_id(&c);
+        assert_eq!(
+            extend_until(&mut c, &q, &T("13:00")).unwrap(),
+            None,
+            "running"
+        );
+        assert_eq!(extend_until(&mut c, "nope", &T("13:00")).unwrap(), None);
+    }
+
+    #[test]
+    fn assigned_away_time_becomes_its_own_entry_without_overlaps() {
+        let mut c = mem();
+        start(&mut c, "p", None, "", false, &T("09:00")).unwrap();
+        let id = running_id(&c);
+        stop_running_at(&mut c, &id, &T("10:00")).unwrap();
+        let meeting = NewEntry::manual("meet", None, "", false);
+        assert_eq!(
+            add_finished(&mut c, &meeting, &T("10:00"), &T("11:00")).unwrap(),
+            Some(T("11:00"))
+        );
+        assert_eq!(
+            add_finished(&mut c, &meeting, &T("10:30"), &T("11:30")).unwrap(),
+            None,
+            "inside"
+        );
+        start(&mut c, "q", None, "", false, &T("12:00")).unwrap();
+        assert_eq!(
+            add_finished(&mut c, &meeting, &T("11:00"), &T("13:00")).unwrap(),
+            Some(T("12:00"))
+        );
+        assert_eq!(
+            add_finished(&mut c, &meeting, &T("12:30"), &T("13:00")).unwrap(),
+            None,
+            "q runs"
+        );
+        assert_eq!(latest_end(&c).unwrap(), Some(T("12:00")));
+    }
+
+    #[test]
+    fn activity_is_counted_and_sent_once() {
+        let mut c = mem();
+        start(&mut c, "p", None, "", false, &T("09:00")).unwrap();
+        let id = running_id(&c);
+        add_activity(&c, &id, 30, 30).unwrap();
+        add_activity(&c, &id, 30, 0).unwrap();
+        let r = &activity_to_send(&c, 10).unwrap()[0];
+        assert_eq!((r.observed_secs, r.active_secs), (60, 30));
+        // The away part is taken out again; active never exceeds observed.
+        add_activity(&c, &id, -50, 0).unwrap();
+        let r = &activity_to_send(&c, 10).unwrap()[0];
+        assert_eq!((r.observed_secs, r.active_secs), (10, 10));
+        mark_activity_sent(&c, r).unwrap();
+        assert!(activity_to_send(&c, 10).unwrap().is_empty());
+        // Changed while being sent: still to send.
+        add_activity(&c, &id, 30, 30).unwrap();
+        let r = activity_to_send(&c, 10).unwrap().remove(0);
+        add_activity(&c, &id, 30, 0).unwrap();
+        mark_activity_sent(&c, &r).unwrap();
+        assert_eq!(activity_to_send(&c, 10).unwrap().len(), 1);
+        assert_eq!(entry(&c, &id).unwrap().unwrap().observed_secs, 70);
+    }
+
+    #[test]
+    fn deleting_a_measured_entry_resets_its_activity_on_the_server_once() {
+        let mut c = mem();
+        start(&mut c, "p", None, "", false, &T("09:00")).unwrap();
+        let id = running_id(&c);
+        add_activity(&c, &id, 600, 300).unwrap();
+        let sent = activity_to_send(&c, 10).unwrap().remove(0);
+        mark_activity_sent(&c, &sent).unwrap();
+        stop(&mut c, &T("10:00")).unwrap();
+        assert!(delete_entry(&c, &id).unwrap());
+        assert!(entry(&c, &id).unwrap().is_none(), "hidden at once");
+        assert!(
+            dirty(&c).unwrap().is_empty(),
+            "never on solidtime: nothing to delete there"
+        );
+        let zero = activity_to_send(&c, 10).unwrap().remove(0);
+        assert_eq!((zero.observed_secs, zero.active_secs), (0, 0));
+        mark_activity_sent(&c, &zero).unwrap();
+        let left: i64 = c
+            .query_row("SELECT COUNT(*) FROM entry", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_synced_entry_deleted_on_the_server_waits_for_its_activity_reset() {
+        let mut c = mem();
+        start(&mut c, "p", None, "", false, &T("09:00")).unwrap();
+        let id = running_id(&c);
+        stop(&mut c, &T("10:00")).unwrap();
+        add_activity(&c, &id, 600, 300).unwrap();
+        let e = entry(&c, &id).unwrap().unwrap();
+        mark_synced(&c, &id, "remote-1", e.rev).unwrap();
+        assert!(delete_entry(&c, &id).unwrap());
+        let rev = c
+            .query_row("SELECT rev FROM entry WHERE local_id=?", [&id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        remove(&c, &id, rev).unwrap();
+        assert_eq!(
+            activity_to_send(&c, 10).unwrap()[0].observed_secs,
+            0,
+            "still there to reset"
+        );
+    }
+
     #[test]
     fn switching_closes_previous_entry() {
         let mut c = mem();
@@ -884,83 +1173,6 @@ mod tests {
         let e = all(&c);
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].project_id.as_deref(), Some("p2"));
-    }
-
-    #[test]
-    fn discard_away_time_splits_running_entry() {
-        let mut c = mem();
-        start(
-            &mut c,
-            "p1",
-            Some("t1"),
-            "work",
-            true,
-            "2026-11-02T09:00:00Z",
-        )
-        .unwrap();
-        let id = running(&c).unwrap().unwrap().local_id;
-        let ok = cut_running(
-            &mut c,
-            &id,
-            "2026-11-02T10:00:00Z",
-            "2026-11-02T10:30:00Z",
-            None,
-        )
-        .unwrap();
-        assert!(ok);
-        let e = all(&c);
-        assert_eq!(e.len(), 2);
-        assert_eq!(e[0].end.as_deref(), Some("2026-11-02T10:00:00Z"));
-        assert_eq!(e[1].start, "2026-11-02T10:30:00Z");
-        assert_eq!(e[1].end, None);
-        assert_eq!(
-            (e[1].project_id.as_deref(), e[1].task_id.as_deref()),
-            (Some("p1"), Some("t1"))
-        );
-        assert_eq!(e[1].description, "work");
-    }
-
-    #[test]
-    fn assign_away_time_creates_entry_on_other_project() {
-        let mut c = mem();
-        start(&mut c, "p1", None, "", true, "2026-11-02T09:00:00Z").unwrap();
-        let id = running(&c).unwrap().unwrap().local_id;
-        cut_running(
-            &mut c,
-            &id,
-            "2026-11-02T10:00:00Z",
-            "2026-11-02T10:30:00Z",
-            Some(("meet", None, false)),
-        )
-        .unwrap();
-        let e = all(&c);
-        assert_eq!(e.len(), 3);
-        assert_eq!(e[1].project_id.as_deref(), Some("meet"));
-        assert_eq!(
-            (e[1].start.as_str(), e[1].end.as_deref()),
-            ("2026-11-02T10:00:00Z", Some("2026-11-02T10:30:00Z"))
-        );
-        assert!(!e[1].billable);
-        assert_eq!(e[2].project_id.as_deref(), Some("p1"));
-        assert_eq!(e[2].end, None);
-    }
-
-    #[test]
-    fn cut_ignores_stale_entry() {
-        let mut c = mem();
-        start(&mut c, "p1", None, "", true, "2026-11-02T09:00:00Z").unwrap();
-        let old = running(&c).unwrap().unwrap().local_id;
-        start(&mut c, "p2", None, "", true, "2026-11-02T09:30:00Z").unwrap();
-        let ok = cut_running(
-            &mut c,
-            &old,
-            "2026-11-02T10:00:00Z",
-            "2026-11-02T10:30:00Z",
-            None,
-        )
-        .unwrap();
-        assert!(!ok);
-        assert_eq!(all(&c).len(), 2);
     }
 
     #[test]
@@ -1061,26 +1273,6 @@ mod tests {
         assert_eq!(
             (e[1].source.as_str(), e[1].context.as_deref()),
             ("auto", Some("fp-b"))
-        );
-    }
-
-    #[test]
-    fn idle_cut_keeps_auto_source() {
-        let mut c = mem();
-        super::start(&mut c, &auto(Some("p1"), "", "fp"), "2026-11-02T09:00:00Z").unwrap();
-        let id = running(&c).unwrap().unwrap().local_id;
-        cut_running(
-            &mut c,
-            &id,
-            "2026-11-02T10:00:00Z",
-            "2026-11-02T10:30:00Z",
-            None,
-        )
-        .unwrap();
-        let r = running(&c).unwrap().unwrap();
-        assert_eq!(
-            (r.source.as_str(), r.context.as_deref()),
-            ("auto", Some("fp"))
         );
     }
 

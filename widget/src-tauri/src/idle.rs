@@ -1,12 +1,20 @@
-//! W6/W7: idle, screen-lock and sleep detection with the Keep / Discard / Assign prompt.
+//! W6/W7: away detection. After `idle_minutes` (default 10) without keyboard or mouse use,
+//! or when the computer slept, the running timer stops at the moment the person left, so
+//! nothing counts while nobody works. When they are back, a prompt offers to resume, to
+//! count the away time after all, or to assign it to another project (a meeting, say);
+//! ignoring it leaves the timer stopped. After a crash, power loss or forced shutdown the
+//! next start ends the timer when the app was last seen alive.
 //!
-//! Privacy: the only signal read is the OS counter "seconds since the last input event";
-//! no keystrokes, mouse positions or window information. A locked screen counts as idle
-//! because no input reaches the session; sleep shows up as a jump in wall-clock time
-//! between two checks.
+//! The same check measures the activity level: whether there was any keyboard or mouse
+//! input during each interval. Nothing else: never which keys, what was typed or where.
+//!
+//! Privacy: the signal is the OS counter "seconds since the last input event". With
+//! auto-tracking consent, the front app's name is also looked at once a person seems gone,
+//! to keep timing during video calls (people listen without touching the keyboard).
 
-use crate::{AppState, changed, db, fmt_time, refresh_tray};
-use chrono::{DateTime, Utc};
+use crate::{AppState, changed, context, db, fmt_time, refresh_tray};
+use chrono::{DateTime, Duration as Span, Utc};
+use rusqlite::Connection;
 use serde::Serialize;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -14,21 +22,70 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 pub const IDLE_WINDOW: &str = "idle";
 /// Default idle threshold (W6: 10 minutes, configurable).
 const DEFAULT_IDLE_MINUTES: i64 = 10;
+/// With a video call in front, no input for this long before the person counts as gone.
+const MEETING_IDLE_SECS: i64 = 60 * 60;
 /// Check interval while a timer runs (matches the 30 s polling budget).
 const CHECK_EVERY: Duration = Duration::from_secs(30);
-/// Faster checks while the user is away, so the prompt appears soon after return.
+/// Faster checks while the person is away, so the prompt appears soon after return.
 const CHECK_AWAY: Duration = Duration::from_secs(3);
-/// Input within this many seconds means the user is back.
+/// Input within this many seconds means the person is back.
 const BACK_SECS: i64 = 5;
+/// The app's last sign of life while a timer ran (for the restart after a crash).
+const ALIVE_KEY: &str = "alive_at";
 
-/// An away period waiting for the user's decision.
+/// What to restart when the person is back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Resume {
+    pub project_id: Option<String>,
+    pub task_id: Option<String>,
+    pub description: String,
+    pub billable: bool,
+    pub auto: bool,
+    pub context: Option<String>,
+}
+
+impl Resume {
+    fn of(e: &db::Entry) -> Self {
+        Resume {
+            project_id: e.project_id.clone(),
+            task_id: e.task_id.clone(),
+            description: e.description.clone(),
+            billable: e.billable,
+            auto: e.source == "auto",
+            context: e.context.clone(),
+        }
+    }
+
+    fn entry(&self) -> db::NewEntry<'_> {
+        db::NewEntry {
+            project_id: self.project_id.as_deref(),
+            task_id: self.task_id.as_deref(),
+            description: &self.description,
+            billable: self.billable,
+            auto: self.auto,
+            context: self.context.as_deref(),
+        }
+    }
+}
+
+/// A timer stopped because the person left, waiting for their decision.
 #[derive(Clone, Serialize)]
 pub struct Away {
+    /// When they left: the stopped timer's end.
     pub start: String,
-    pub end: String,
+    /// When they came back; None while they are still away.
+    pub end: Option<String>,
     pub minutes: i64,
+    /// The stopped entry (local id).
     pub entry: String,
     pub label: String,
+    #[serde(skip)]
+    pub resume: Resume,
+}
+
+/// For the consent screen: minutes without input after which the timer stops.
+pub fn away_minutes(st: &AppState) -> i64 {
+    (threshold_secs(st) / 60).max(1)
 }
 
 /// Threshold in seconds: `TIMEPILOT_IDLE_SECS` (testing) overrides the `idle_minutes` setting.
@@ -76,122 +133,248 @@ pub(crate) fn system_idle_secs() -> Option<i64> {
     None
 }
 
-/// Away-detection state machine. Pure (no I/O) so it can be unit-tested; `monitor`
-/// feeds it the clock and the OS idle counter.
+/// A video call in front (an app, or a call tab in a browser).
+pub fn is_meeting(app: &str, title: &str) -> bool {
+    const APPS: [&str; 7] = [
+        "zoom",
+        "teams",
+        "webex",
+        "facetime",
+        "skype",
+        "gotomeeting",
+        "bluejeans",
+    ];
+    const TITLES: [&str; 5] = [
+        "google meet",
+        "meet - ",
+        "meet – ",
+        "zoom meeting",
+        "microsoft teams",
+    ];
+    let (app, title) = (app.to_lowercase(), title.to_lowercase());
+    APPS.iter().any(|a| app.contains(a)) || TITLES.iter().any(|t| title.contains(t))
+}
+
+/// Decides when the person left, from the checks made while a timer runs.
 #[derive(Default)]
 pub struct Detector {
     last_tick: Option<DateTime<Utc>>,
     last_input: Option<DateTime<Utc>>,
-    away_since: Option<DateTime<Utc>>,
 }
 
 impl Detector {
-    pub fn is_away(&self) -> bool {
-        self.away_since.is_some()
-    }
-
-    /// Called when there is nothing to watch (no timer, or a prompt already open).
-    pub fn skip(&mut self, now: DateTime<Utc>) {
+    /// Starts over (no timer running, or a decision is pending).
+    pub fn reset(&mut self, now: DateTime<Utc>) {
         *self = Detector {
             last_tick: Some(now),
-            ..Default::default()
+            last_input: None,
         };
     }
 
-    /// One check, `interval` seconds after the previous one. `idle` is the OS
-    /// "seconds since last input" (None where unsupported). Returns the away period
-    /// `(start, end)` once the user is back, if it lasted at least `threshold` seconds.
+    /// One check. Returns when the person left, as soon as there was no input for
+    /// `idle_threshold` seconds or the computer slept for `sleep_threshold` seconds.
     pub fn tick(
         &mut self,
         now: DateTime<Utc>,
         interval: i64,
         idle: Option<i64>,
-        threshold: i64,
-        timer_start: DateTime<Utc>,
-    ) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        idle_threshold: i64,
+        sleep_threshold: i64,
+    ) -> Option<DateTime<Utc>> {
         let gap = self.last_tick.map_or(interval, |t| (now - t).num_seconds());
         self.last_tick = Some(now);
-        if self.away_since.is_none() {
-            if gap - interval >= threshold {
-                // The machine slept: the process was suspended between checks.
-                let before = now - chrono::Duration::seconds(gap);
-                self.away_since = Some(self.last_input.unwrap_or(before));
-            } else if let Some(i) = idle.filter(|i| *i >= threshold) {
-                self.away_since = Some(now - chrono::Duration::seconds(i));
-            }
-        }
+        let before_gap = now - Span::seconds(gap);
+        let left = if gap - interval >= sleep_threshold {
+            Some(self.last_input.map_or(before_gap, |i| i.min(before_gap)))
+        } else {
+            idle.filter(|i| *i >= idle_threshold)
+                .map(|i| now - Span::seconds(i))
+        };
         if let Some(i) = idle {
-            self.last_input = Some(now - chrono::Duration::seconds(i));
+            self.last_input = Some(now - Span::seconds(i));
         }
-        let back = idle.is_none_or(|i| i < BACK_SECS);
-        let since = self.away_since.filter(|_| back)?;
-        self.away_since = None;
-        let start = since.max(timer_start);
-        let end = now - chrono::Duration::seconds(idle.unwrap_or(0));
-        ((end - start).num_seconds() >= threshold).then_some((start, end))
+        left
     }
 }
 
-/// Background loop: only does work while a timer runs and no prompt is open.
+/// Activity level is measured with auto-tracking consent (which explains it) when the
+/// server's policy asks for it.
+fn activity_on(st: &AppState) -> bool {
+    st.auto.lock().unwrap().enabled && st.policy.lock().unwrap().activity_level
+}
+
+async fn meeting_in_front(app: &AppHandle) -> bool {
+    // Window names are only read with auto-tracking consent.
+    if !app.state::<AppState>().auto.lock().unwrap().enabled {
+        return false;
+    }
+    tokio::task::spawn_blocking(context::active)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|a| is_meeting(&a.app, &a.title))
+}
+
 pub async fn monitor(app: AppHandle) {
     let mut det = Detector::default();
     loop {
-        let interval = if det.is_away() {
-            CHECK_AWAY
-        } else {
-            CHECK_EVERY
-        };
+        let waiting = app
+            .state::<AppState>()
+            .away
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|a| a.end.is_none());
+        let interval = if waiting { CHECK_AWAY } else { CHECK_EVERY };
         tokio::time::sleep(interval).await;
         let st = app.state::<AppState>();
         let now = Utc::now();
+        let idle = system_idle_secs();
 
+        if waiting {
+            if idle.is_none_or(|i| i < BACK_SECS) {
+                came_back(&app, now - Span::seconds(idle.unwrap_or(0)));
+            }
+            det.reset(now);
+            continue;
+        }
         let running = db::running(&st.db.lock().unwrap()).ok().flatten();
-        let Some(entry) = running.filter(|_| st.away.lock().unwrap().is_none()) else {
-            det.skip(now);
+        let Some((entry, started)) = running.and_then(|e| {
+            let s = DateTime::parse_from_rfc3339(&e.start).ok()?;
+            Some((e, s.with_timezone(&Utc)))
+        }) else {
+            det.reset(now);
             continue;
         };
-        let Ok(timer_start) = DateTime::parse_from_rfc3339(&entry.start) else {
-            det.skip(now);
+        let secs = interval.as_secs() as i64;
+        let base = threshold_secs(&st);
+        let mut idle_threshold = base;
+        if idle.is_some_and(|i| i >= base) && meeting_in_front(&app).await {
+            idle_threshold = base.max(MEETING_IDLE_SECS);
+        }
+        if let Some(left) = det.tick(now, secs, idle, idle_threshold, base) {
+            stop_for_away(&app, &entry, left.max(started), now, idle);
             continue;
-        };
-        let Some((start, end)) = det.tick(
-            now,
-            interval.as_secs() as i64,
-            system_idle_secs(),
-            threshold_secs(&st),
-            timer_start.with_timezone(&Utc),
-        ) else {
-            continue;
-        };
-
-        let label = {
-            let cat = st.catalog.lock().unwrap();
-            entry
-                .project_id
-                .as_deref()
-                .and_then(|p| cat.item(p, entry.task_id.as_deref()))
-                .map(|i| crate::label(&i))
-                .unwrap_or_else(|| "No project".into())
-        };
-        *st.away.lock().unwrap() = Some(Away {
-            start: fmt_time(start),
-            end: fmt_time(end),
-            minutes: (end - start).num_minutes(),
-            entry: entry.local_id,
-            label,
-        });
-        let _ = refresh_tray(&app);
-        show_prompt(&app);
+        }
+        let measure = activity_on(&st); // before the database lock (lock order)
+        let db = st.db.lock().unwrap();
+        let _ = db::kv_set(&db, ALIVE_KEY, &fmt_time(now));
+        if measure {
+            let active = if idle.is_some_and(|i| i < secs) {
+                secs
+            } else {
+                0
+            };
+            let _ = db::add_activity(&db, &entry.local_id, secs, active);
+        }
     }
 }
 
-/// Non-modal prompt in the top-right corner; it does not take focus (no focus stealing).
+/// After a crash, power loss or forced shutdown the timer is still running here: it ends
+/// when the app was last seen alive, and the prompt appears once the person is back.
+pub fn recover_after_restart(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let now = Utc::now();
+    let (running, alive) = {
+        let db = st.db.lock().unwrap();
+        (db::running(&db).ok().flatten(), db::kv_get(&db, ALIVE_KEY))
+    };
+    let Some(entry) = running else {
+        return;
+    };
+    let alive = alive
+        .and_then(|a| DateTime::parse_from_rfc3339(&a).ok())
+        .map(|a| a.with_timezone(&Utc));
+    let started = DateTime::parse_from_rfc3339(&entry.start)
+        .map(|s| s.with_timezone(&Utc))
+        .ok();
+    let (Some(alive), Some(started)) = (alive, started) else {
+        return; // no sign of life recorded yet (older version): the idle check takes over
+    };
+    if (now - alive).num_seconds() < threshold_secs(&st) {
+        return; // a quick restart: the timer simply goes on
+    }
+    log::info!("restarted after the app was gone; stopping the timer when it was last alive");
+    stop_for_away(app, &entry, alive.max(started), now, None);
+}
+
+fn label_of(st: &AppState, entry: &db::Entry) -> String {
+    let cat = st.catalog.lock().unwrap();
+    entry
+        .project_id
+        .as_deref()
+        .and_then(|p| cat.item(p, entry.task_id.as_deref()))
+        .map(|i| crate::label(&i))
+        .unwrap_or_else(|| "No project".into())
+}
+
+/// Stops the running `entry` at `left` and remembers it for the prompt. With `idle`
+/// below BACK_SECS the person is already back (woke the computer): the prompt shows now.
+fn stop_for_away(
+    app: &AppHandle,
+    entry: &db::Entry,
+    left: DateTime<Utc>,
+    now: DateTime<Utc>,
+    idle: Option<i64>,
+) {
+    let st = app.state::<AppState>();
+    let at = fmt_time(left);
+    {
+        let mut db = st.db.lock().unwrap();
+        match db::stop_running_at(&mut db, &entry.local_id, &at) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                log::error!("could not stop the timer: {e}");
+                return;
+            }
+        }
+        // Nobody was there after `left`: those checks were no activity.
+        let gone = (now - left).num_seconds().max(0);
+        let _ = db::add_activity(&db, &entry.local_id, -gone, 0);
+    }
+    let back = idle
+        .filter(|i| *i < BACK_SECS)
+        .map(|i| now - Span::seconds(i));
+    log::info!("away since {at}: timer stopped");
+    *st.away.lock().unwrap() = Some(Away {
+        start: at,
+        end: back.map(fmt_time),
+        minutes: back.map_or(0, |b| (b - left).num_minutes().max(0)),
+        entry: entry.local_id.clone(),
+        label: label_of(&st, entry),
+        resume: Resume::of(entry),
+    });
+    changed(app);
+    if back.is_some() {
+        show_prompt(app);
+    }
+}
+
+fn came_back(app: &AppHandle, back: DateTime<Utc>) {
+    let st = app.state::<AppState>();
+    {
+        let mut away = st.away.lock().unwrap();
+        let Some(a) = away.as_mut().filter(|a| a.end.is_none()) else {
+            return;
+        };
+        let left = DateTime::parse_from_rfc3339(&a.start)
+            .map(|t| t.with_timezone(&Utc))
+            .unwrap_or(back);
+        let back = back.max(left);
+        a.end = Some(fmt_time(back));
+        a.minutes = (back - left).num_minutes();
+    }
+    let _ = refresh_tray(app);
+    show_prompt(app);
+}
+
 pub fn show_prompt(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(IDLE_WINDOW) {
         let _ = w.show();
         return;
     }
-    let (w, h) = (400.0, 168.0);
+    let (w, h) = (420.0, 176.0);
     let mut builder =
         WebviewWindowBuilder::new(app, IDLE_WINDOW, WebviewUrl::App("index.html".into()))
             .title("Time Pilot – Away")
@@ -216,8 +399,23 @@ pub fn get_away(st: State<AppState>) -> Option<Away> {
     st.away.lock().unwrap().clone()
 }
 
-/// `action`: "keep" (count the time), "discard" (remove it), or "assign" (move it to
-/// `project_id`/`task_id`). The original timer keeps running in every case.
+/// Restarts the stopped timer at `from` (never before the latest entry), unless a timer
+/// already runs (auto-tracking or a manual pick since the person came back).
+fn resume(db: &mut Connection, r: &Resume, from: &str) -> Result<(), String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    if db::running(db).map_err(err)?.is_some() {
+        return Ok(());
+    }
+    let at = match db::latest_end(db).map_err(err)? {
+        Some(latest) if latest.as_str() > from => latest,
+        _ => from.to_string(),
+    };
+    db::start(db, &r.entry(), &at).map_err(err)
+}
+
+/// The person's decision: `resume` (the away time does not count), `count` (it counts
+/// for the stopped timer), `assign` (it goes to another project), `dismiss` (stay
+/// stopped). Except for `dismiss`, the timer then continues from when they came back.
 #[tauri::command]
 pub fn resolve_away(
     app: AppHandle,
@@ -229,36 +427,57 @@ pub fn resolve_away(
     let Some(away) = st.away.lock().unwrap().clone() else {
         return Ok(());
     };
-    let assign = match action.as_str() {
-        "keep" => None,
-        "discard" => Some(None),
-        "assign" => {
-            let p = project_id.ok_or("Pick a project")?;
-            let cat = st.catalog.lock().unwrap();
-            let Some(project) = cat.projects.iter().find(|x| x.id == p) else {
-                return Err("Unknown project; refresh and try again".into());
-            };
-            if task_id
-                .as_ref()
-                .is_some_and(|t| !cat.tasks.iter().any(|x| &x.id == t && x.project_id == p))
-            {
-                return Err("Unknown task for this project".into());
-            }
-            Some(Some((p.clone(), project.is_billable)))
+    let back = away.end.clone().unwrap_or_else(|| fmt_time(Utc::now()));
+    let assign = if action == "assign" {
+        let p = project_id.ok_or("Pick a project")?;
+        let cat = st.catalog.lock().unwrap();
+        let Some(project) = cat.projects.iter().find(|x| x.id == p) else {
+            return Err("Unknown project; refresh and try again".into());
+        };
+        if task_id
+            .as_ref()
+            .is_some_and(|t| !cat.tasks.iter().any(|x| &x.id == t && x.project_id == p))
+        {
+            return Err("Unknown task for this project".into());
         }
-        other => return Err(format!("Unknown action {other}")),
+        Some((p.clone(), project.is_billable))
+    } else {
+        None
     };
-    if let Some(target) = assign {
-        db::cut_running(
-            &mut st.db.lock().unwrap(),
-            &away.entry,
-            &away.start,
-            &away.end,
-            target
-                .as_ref()
-                .map(|(p, billable)| (p.as_str(), task_id.as_deref(), *billable)),
-        )
-        .map_err(|e| e.to_string())?;
+    {
+        let err = |e: rusqlite::Error| e.to_string();
+        let mut db = st.db.lock().unwrap();
+        let r = &away.resume;
+        match action.as_str() {
+            "dismiss" => {}
+            "resume" => resume(&mut db, r, &back)?,
+            "count" => {
+                let until = match db::extend_until(&mut db, &away.entry, &back).map_err(err)? {
+                    Some(end) => end,
+                    // The stopped entry was too short to keep: the away time becomes its own.
+                    None => db::add_finished(&mut db, &r.entry(), &away.start, &back)
+                        .map_err(err)?
+                        .unwrap_or_else(|| back.clone()),
+                };
+                resume(&mut db, r, &until)?;
+            }
+            "assign" => {
+                let (p, billable) = assign.as_ref().ok_or("Pick a project")?;
+                let target = db::NewEntry {
+                    project_id: Some(p),
+                    task_id: task_id.as_deref(),
+                    description: "",
+                    billable: *billable,
+                    auto: false,
+                    context: None,
+                };
+                let until = db::add_finished(&mut db, &target, &away.start, &back)
+                    .map_err(err)?
+                    .unwrap_or_else(|| back.clone());
+                resume(&mut db, r, &until)?;
+            }
+            other => return Err(format!("Unknown action {other}")),
+        }
     }
     *st.away.lock().unwrap() = None;
     if let Some(w) = app.get_webview_window(IDLE_WINDOW) {
@@ -279,70 +498,102 @@ mod tests {
     }
 
     #[test]
-    fn idle_then_return_reports_away_period() {
+    fn ten_minutes_without_input_stops_at_the_last_input() {
         let mut d = Detector::default();
-        assert_eq!(d.tick(t(0), 30, Some(0), MIN10, t(-3600)), None);
-        // still away after 700 s without input: nothing yet, but now in away mode
-        assert_eq!(d.tick(t(700), 30, Some(700), MIN10, t(-3600)), None);
-        assert!(d.is_away());
-        // input 1 s ago: user is back
+        assert_eq!(d.tick(t(0), 30, Some(0), MIN10, MIN10), None);
+        assert_eq!(d.tick(t(300), 30, Some(300), MIN10, MIN10), None);
+        assert_eq!(d.tick(t(630), 30, Some(630), MIN10, MIN10), Some(t(0)));
+    }
+
+    #[test]
+    fn short_breaks_are_work_time() {
+        let mut d = Detector::default();
+        assert_eq!(d.tick(t(300), 30, Some(300), MIN10, MIN10), None);
+        assert_eq!(d.tick(t(330), 30, Some(1), MIN10, MIN10), None);
+        assert_eq!(d.tick(t(900), 30, Some(560), MIN10, MIN10), None);
+    }
+
+    #[test]
+    fn sleep_stops_at_the_last_input_before_it() {
+        let mut d = Detector::default();
+        d.tick(t(0), 30, Some(10), MIN10, MIN10);
+        // Woke after an hour; the OS idle counter may or may not include the sleep.
+        assert_eq!(d.tick(t(3630), 30, Some(2), MIN10, MIN10), Some(t(-10)));
+        let mut d = Detector::default();
+        d.tick(t(0), 30, Some(10), MIN10, MIN10);
+        assert_eq!(d.tick(t(3630), 30, Some(3640), MIN10, MIN10), Some(t(-10)));
+    }
+
+    #[test]
+    fn short_sleep_is_ignored() {
+        let mut d = Detector::default();
+        d.tick(t(0), 30, Some(0), MIN10, MIN10);
+        assert_eq!(d.tick(t(300), 30, Some(1), MIN10, MIN10), None);
+    }
+
+    #[test]
+    fn a_longer_threshold_keeps_a_quiet_meeting_running() {
+        let mut d = Detector::default();
+        assert_eq!(d.tick(t(0), 30, Some(0), 3600, MIN10), None);
+        // Checks every 30 s, no input for almost an hour: still in the meeting.
+        for s in (30..3600).step_by(30) {
+            assert_eq!(d.tick(t(s), 30, Some(s), 3600, MIN10), None, "at {s} s");
+        }
+        assert_eq!(d.tick(t(3600), 30, Some(3600), 3600, MIN10), Some(t(0)));
+    }
+
+    #[test]
+    fn reset_forgets_the_last_check() {
+        let mut d = Detector::default();
+        d.tick(t(0), 30, Some(0), MIN10, MIN10);
+        d.reset(t(5000));
         assert_eq!(
-            d.tick(t(703), 3, Some(1), MIN10, t(-3600)),
-            Some((t(0), t(702)))
-        );
-        assert!(!d.is_away());
-    }
-
-    #[test]
-    fn short_idle_is_ignored() {
-        let mut d = Detector::default();
-        assert_eq!(d.tick(t(300), 30, Some(300), MIN10, t(-3600)), None);
-        assert_eq!(d.tick(t(303), 3, Some(0), MIN10, t(-3600)), None);
-        assert!(!d.is_away());
-    }
-
-    #[test]
-    fn sleep_is_detected_from_clock_jump() {
-        let mut d = Detector::default();
-        d.tick(t(0), 30, Some(10), MIN10, t(-3600));
-        // machine slept ~1 h; on wake the user touches the keyboard
-        let r = d.tick(t(3630), 30, Some(2), MIN10, t(-3600));
-        assert_eq!(r, Some((t(-10), t(3628))));
-    }
-
-    #[test]
-    fn away_never_starts_before_the_timer() {
-        // Last input at t(0), timer started at t(50): away is clamped to t(50).
-        let mut d = Detector::default();
-        d.tick(t(700), 30, Some(700), MIN10, t(50));
-        assert_eq!(
-            d.tick(t(703), 3, Some(0), MIN10, t(50)),
-            Some((t(50), t(703)))
-        );
-
-        // Timer started at t(150): only 553 s of away time remain, below the threshold.
-        let mut d = Detector::default();
-        d.tick(t(700), 30, Some(700), MIN10, t(150));
-        assert_eq!(d.tick(t(703), 3, Some(0), MIN10, t(150)), None);
-    }
-
-    #[test]
-    fn without_os_idle_only_sleep_counts() {
-        let mut d = Detector::default();
-        assert_eq!(d.tick(t(0), 30, None, MIN10, t(-3600)), None);
-        assert_eq!(d.tick(t(30), 30, None, MIN10, t(-3600)), None);
-        assert_eq!(
-            d.tick(t(2000), 30, None, MIN10, t(-3600)),
-            Some((t(30), t(2000)))
+            d.tick(t(5030), 30, Some(5), MIN10, MIN10),
+            None,
+            "no false sleep"
         );
     }
 
     #[test]
-    fn skip_resets_so_a_late_start_is_not_mistaken_for_sleep() {
-        let mut d = Detector::default();
-        d.tick(t(0), 30, Some(0), MIN10, t(-3600));
-        d.skip(t(5000));
-        assert_eq!(d.tick(t(5030), 30, Some(0), MIN10, t(4990)), None);
-        assert!(!d.is_away());
+    fn video_calls_are_recognised() {
+        assert!(is_meeting("zoom.us", "Zoom Meeting"));
+        assert!(is_meeting("Microsoft Teams", "Daily stand-up"));
+        assert!(is_meeting("Google Chrome", "Meet - abc-defg-hij"));
+        assert!(is_meeting("Safari", "Google Meet"));
+        assert!(is_meeting("FaceTime", ""));
+        assert!(!is_meeting("Code", "meeting-notes.md — Visual Studio Code"));
+        assert!(!is_meeting(
+            "Google Chrome",
+            "How to meet deadlines - Google Search"
+        ));
+        assert!(!is_meeting("Steam", "Library"));
+    }
+
+    #[test]
+    fn resume_copies_the_stopped_timer() {
+        let e = db::Entry {
+            local_id: "x".into(),
+            remote_id: None,
+            project_id: Some("p".into()),
+            task_id: Some("t".into()),
+            description: "ABC-12".into(),
+            start: "2026-12-05T09:00:00Z".into(),
+            end: None,
+            billable: true,
+            deleted: false,
+            rev: 1,
+            create_attempted: false,
+            source: "auto".into(),
+            context: Some("code|x".into()),
+            error: None,
+            observed_secs: 0,
+            active_secs: 0,
+        };
+        let r = Resume::of(&e);
+        let n = r.entry();
+        assert_eq!(
+            (n.project_id, n.task_id, n.description, n.billable, n.auto),
+            (Some("p"), Some("t"), "ABC-12", true, true)
+        );
     }
 }

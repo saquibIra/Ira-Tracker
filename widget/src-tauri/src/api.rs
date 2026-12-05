@@ -252,6 +252,18 @@ impl<'a> Api<'a> {
         .map(|_| ())
     }
 
+    /// Tells the server this running timer still runs here (Time Pilot web app). Answers
+    /// whether it still runs there: false once it was stopped on the website or by an admin.
+    pub async fn timer_seen(&self, org: &str, id: &str) -> Result<bool, ApiError> {
+        let url = self.url(&format!(
+            "/organizations/{org}/time-entries/{id}/timepilot-seen"
+        ));
+        let body = self.send(self.http.post(url)).await?;
+        body["data"]["running"]
+            .as_bool()
+            .ok_or_else(|| ApiError::Rejected("unexpected answer".into()))
+    }
+
     pub async fn delete_entry(&self, org: &str, id: &str) -> Result<(), ApiError> {
         match self
             .send(

@@ -77,6 +77,40 @@ fn now() -> String {
     fmt_time(chrono::Utc::now())
 }
 
+/// "14:05" in local time, for the tray.
+fn fmt_local_hm(iso: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// The person's local date of a UTC time ("2026-12-05").
+fn local_day(iso: &str) -> Option<chrono::NaiveDate> {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .ok()
+        .map(|t| t.with_timezone(&chrono::Local).date_naive())
+}
+
+/// Quit: the timer stops now (nothing is tracked while the app is closed), and the stop is
+/// sent to the server first, for at most a few seconds, so the website stops too.
+fn quit(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if let Err(e) = db::stop(&mut st.db.lock().unwrap(), &now()) {
+        log::error!("could not stop the timer on quit: {e}");
+    }
+    *st.away.lock().unwrap() = None;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = app.state::<AppState>();
+        let cfg = st.cfg.lock().unwrap().clone();
+        if let Some(cfg) = cfg {
+            let api = Api::from_config(&st.http, &cfg);
+            let _ = tokio::time::timeout(Duration::from_secs(4), push(&app, &api, &cfg)).await;
+        }
+        app.exit(0);
+    });
+}
+
 // ---------- view model ----------
 
 #[derive(Serialize, Clone)]
@@ -336,10 +370,21 @@ fn refresh_tray(app: &AppHandle) -> tauri::Result<()> {
         menu = menu.item(&sub.build()?);
     }
     if let Some(a) = st.away.lock().unwrap().as_ref() {
-        menu = menu.text(
-            "away",
-            format!("Away {} min — Keep / Discard / Assign…", a.minutes),
-        );
+        let left = fmt_local_hm(&a.start);
+        menu = match a.end {
+            None => menu.item(
+                &MenuItemBuilder::with_id("away", format!("Stopped at {left}: you were away"))
+                    .enabled(false)
+                    .build(app)?,
+            ),
+            Some(_) => menu.text(
+                "away",
+                format!(
+                    "Away since {left} ({} min) — Resume / Count / Assign…",
+                    a.minutes
+                ),
+            ),
+        };
     }
     if let Some(err) = &s.error {
         menu = menu.item(
@@ -399,7 +444,7 @@ fn handle_menu(app: &AppHandle, id: &str) {
             #[cfg(windows)]
             let _ = std::process::Command::new("explorer").arg(&d).spawn();
         }
-        "quit" => app.exit(0),
+        "quit" => quit(app),
         id => {
             if let Some(i) = id
                 .strip_prefix("recent:")
@@ -938,10 +983,92 @@ async fn sync_loop(app: AppHandle) {
 }
 
 async fn ticker(app: AppHandle) {
+    let mut n: u64 = 0;
     loop {
         tokio::time::sleep(Duration::from_secs(30)).await;
         update_tooltip(&app);
         review::maybe_nudge(&app);
+        n += 1;
+        if n.is_multiple_of(10) {
+            report_running_timer(&app).await;
+        }
+        if n.is_multiple_of(20) {
+            send_activity(&app).await;
+        }
+    }
+}
+
+/// Every 5 minutes while a timer runs: tells the server it still runs here. Its safety
+/// net ends timers whose app went silent (laptop closed, shut down). If the timer was
+/// stopped on the website meanwhile, the next pull stops it here too.
+async fn report_running_timer(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let remote = db::running(&st.db.lock().unwrap())
+        .ok()
+        .flatten()
+        .and_then(|e| e.remote_id);
+    let cfg = st.cfg.lock().unwrap().clone();
+    let (Some(remote), Some(cfg)) = (remote, cfg) else {
+        return;
+    };
+    let api = Api::from_config(&st.http, &cfg);
+    match api.timer_seen(&cfg.org, &remote).await {
+        Ok(true) => {}
+        Ok(false) => {
+            log::info!("timer was stopped on the server; following it");
+            st.want_refresh.store(true, SeqCst);
+            st.kick.notify_one();
+        }
+        // Offline, or a server without this endpoint: nothing to do.
+        Err(e) => log::debug!("timer report not sent: {e}"),
+    }
+}
+
+/// Every 10 minutes: the activity levels of changed time blocks, to the Autotrack service.
+async fn send_activity(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let cfg = st.cfg.lock().unwrap().clone();
+    let base = st.auto.lock().unwrap().service.clone();
+    let (Some(cfg), Some(base)) = (cfg, base) else {
+        return;
+    };
+    let rows = db::activity_to_send(&st.db.lock().unwrap(), 200).unwrap_or_default();
+    if rows.is_empty() {
+        return;
+    }
+    // The service keeps about two months; older numbers are simply dropped.
+    let oldest = chrono::Local::now().date_naive() - chrono::Duration::days(60);
+    let (send, old): (Vec<_>, Vec<_>) = rows
+        .iter()
+        .partition(|r| local_day(&r.start).is_some_and(|d| d >= oldest));
+    let blocks: Vec<serde_json::Value> = send
+        .iter()
+        .filter_map(|r| {
+            Some(json!({
+                "id": r.local_id,
+                "day": local_day(&r.start)?.to_string(),
+                "start": r.start,
+                "end": r.end,
+                "observed_secs": r.observed_secs.min(86_400),
+                "active_secs": r.active_secs.min(r.observed_secs).min(86_400),
+            }))
+        })
+        .collect();
+    let svc = ai::Service::new(&st.http, &base, &cfg.token, &cfg.org);
+    let done = match svc.put_activity(&blocks).await {
+        Ok(()) => true,
+        Err(ApiError::Rejected(e)) => {
+            log::warn!("activity refused by the service, dropped: {e}");
+            true
+        }
+        Err(e) => {
+            log::debug!("activity not sent: {e}");
+            false
+        }
+    };
+    let db = st.db.lock().unwrap();
+    for r in old.into_iter().chain(send.into_iter().filter(|_| done)) {
+        let _ = db::mark_activity_sent(&db, r);
     }
 }
 
@@ -1091,6 +1218,8 @@ pub fn run() {
                 .on_menu_event(|app, ev| handle_menu(app, ev.id().as_ref()))
                 .build(app)?;
             refresh_tray(app.handle())?;
+            // A timer left running by a crash, power loss or forced shutdown.
+            idle::recover_after_restart(app.handle());
 
             if let Err(e) = app.global_shortcut().register(hotkey) {
                 log::warn!("hotkey not registered: {e}");
@@ -1127,13 +1256,18 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building Time Pilot")
-        .run(|_, event| {
+        .run(|app, event| match event {
             // Closing the last window must not quit a tray app.
-            if let RunEvent::ExitRequested {
+            RunEvent::ExitRequested {
                 api, code: None, ..
-            } = event
-            {
-                api.prevent_exit();
+            } => api.prevent_exit(),
+            // Quitting, logging out or shutting down: the timer stops now. The stop reaches
+            // the server at the next start; its safety net ends the timer there meanwhile.
+            RunEvent::Exit => {
+                if let Some(st) = app.try_state::<AppState>() {
+                    let _ = db::stop(&mut st.db.lock().unwrap(), &now());
+                }
             }
+            _ => {}
         });
 }

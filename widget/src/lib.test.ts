@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  activityText,
   afterTurnOn,
+  awayLines,
+  hhmm,
   atLocalTime,
   capturesIn,
   dayRows,
@@ -112,6 +115,7 @@ const entry = (start: string, end: string | null, extra: Partial<EntryView> = {}
   needs_review: false,
   running: end === null,
   error: null,
+  activity: null,
   ...extra,
 });
 
@@ -257,5 +261,40 @@ describe("versionLabel", () => {
     expect(versionLabel(undefined)).toBe("");
     expect(versionLabel("")).toBe("");
     expect(versionLabel("<b>1</b>")).toBe("");
+  });
+});
+
+describe("awayLines", () => {
+  const away = {
+    start: "2026-12-05T10:42:00Z",
+    end: "2026-12-05T13:05:00Z",
+    minutes: 143,
+    entry: "x",
+    label: "POS Revamp",
+  };
+  it("says how long, when, and that the time does not count yet", () => {
+    const l = awayLines(away);
+    expect(l.head).toBe("You were away for 2h 23m");
+    expect(l.detail).toBe(
+      `${hhmm(away.start)}–${hhmm(away.end)} · POS Revamp stopped at ${hhmm(away.start)}, so this time does not count yet.`,
+    );
+  });
+  it("talks about 'the timer' for a block without project and uses now while still away", () => {
+    const now = "2026-12-05T11:00:00Z";
+    const l = awayLines({ ...away, end: null, label: "No project", minutes: 18 }, now);
+    expect(l.head).toBe("You were away for 18m");
+    expect(l.detail.startsWith(`${hhmm(away.start)}–${hhmm(now)} · The timer stopped`)).toBe(true);
+  });
+});
+
+describe("activityText", () => {
+  it("shows a whole percentage between 0 and 100", () => {
+    expect(activityText(82)).toBe("82% active");
+    expect(activityText(0)).toBe("0% active");
+    expect(activityText(140)).toBe("100% active");
+  });
+  it("shows nothing before a minute was measured", () => {
+    expect(activityText(null)).toBe("");
+    expect(activityText(undefined)).toBe("");
   });
 });

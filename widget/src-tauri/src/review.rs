@@ -23,6 +23,13 @@ pub struct EntryView {
     needs_review: bool,
     running: bool,
     error: Option<String>,
+    /// Share of the block with keyboard or mouse use, in percent (None until measured).
+    activity: Option<u8>,
+}
+
+/// Percent of observed seconds with keyboard or mouse use; None for under a minute.
+pub fn activity_percent(observed: i64, active: i64) -> Option<u8> {
+    (observed >= 60).then(|| ((active.clamp(0, observed) * 100 + observed / 2) / observed) as u8)
 }
 
 #[derive(Serialize)]
@@ -115,6 +122,7 @@ pub fn day_view(st: &AppState, offset: i64) -> Result<DayView, String> {
             needs_review: e.project_id.is_none(),
             running: e.end.is_none(),
             auto: e.source == "auto",
+            activity: activity_percent(e.observed_secs, e.active_secs),
             local_id: e.local_id,
             start: e.start,
             end: e.end,
@@ -377,6 +385,17 @@ pub fn maybe_nudge(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_percent_is_rounded_and_needs_a_minute() {
+        assert_eq!(activity_percent(0, 0), None);
+        assert_eq!(activity_percent(59, 59), None);
+        assert_eq!(activity_percent(60, 60), Some(100));
+        assert_eq!(activity_percent(3600, 2700), Some(75));
+        assert_eq!(activity_percent(600, 1), Some(0));
+        assert_eq!(activity_percent(600, 4), Some(1), "rounded");
+        assert_eq!(activity_percent(600, 900), Some(100), "never above 100");
+    }
 
     fn t(h: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(1_800_000_000 + h * 3600, 0).unwrap()

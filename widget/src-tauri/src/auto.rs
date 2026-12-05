@@ -23,8 +23,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 /// Bump when the consent text changes; users then confirm again.
 // 2: screenshots kept on this computer for the review. 3: names the AI provider the
-// server uses (Gemini or Claude) and shows the server's real policy.
-pub const CONSENT_VERSION: &str = "4";
+// server uses (Gemini or Claude) and shows the server's real policy. 4: any time, no work
+// hours. 5: the timer stops when you are away; activity level (share of time with
+// keyboard or mouse use) seen by you and your organization's admins.
+pub const CONSENT_VERSION: &str = "5";
 /// Context check interval while auto-tracking (the doc's ≤ 30 s polling budget).
 const TICK_SECS: u64 = 20;
 /// No input for this long: nothing changes on screen, skip the check.
@@ -529,6 +531,13 @@ fn apply(app: &AppHandle, action: Action, fp: &str) {
     let (target, at) = match action {
         Action::Start { target, at } | Action::Switch { target, at } => (target, at),
     };
+    // Never back into time that already belongs to another entry (or to an away period).
+    let floor = db::latest_end(&st.db.lock().unwrap())
+        .ok()
+        .flatten()
+        .and_then(|e| DateTime::parse_from_rfc3339(&e).ok())
+        .map(|e| e.with_timezone(&Utc));
+    let at = floor.map_or(at, |f| at.max(f));
     // Only projects and tasks the engineer can actually book on.
     let (project, task, billable) = {
         let cat = st.catalog.lock().unwrap();
@@ -609,10 +618,20 @@ pub async fn monitor(app: AppHandle) {
             ctx = None;
             continue;
         }
-        if st.away.lock().unwrap().is_some()
-            || idle::system_idle_secs().is_some_and(|i| i >= IDLE_SKIP_SECS)
+        if st
+            .away
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|a| a.end.is_none())
         {
-            continue; // the idle prompt (W6/W7) owns this period
+            // The person left and the timer stopped (W6/W7); start afresh once they are back.
+            engine.reset();
+            ctx = None;
+            continue;
+        }
+        if idle::system_idle_secs().is_some_and(|i| i >= IDLE_SKIP_SECS) {
+            continue;
         }
         let Ok(Some(active)) = tokio::task::spawn_blocking(context::active).await else {
             continue;
@@ -816,10 +835,14 @@ pub struct AutoView {
     keep_days: i64,
     pin_minutes: i64,
     ai_provider: String,
+    activity_level: bool,
+    /// Minutes without keyboard or mouse use after which the timer stops.
+    away_minutes: i64,
 }
 
 pub fn view(st: &AppState) -> AutoView {
     let status = status(st);
+    let away_minutes = idle::away_minutes(st);
     let a = st.auto.lock().unwrap();
     let p = st.policy.lock().unwrap();
     AutoView {
@@ -834,6 +857,8 @@ pub fn view(st: &AppState) -> AutoView {
         keep_days: p.keep_screenshots_days,
         pin_minutes: (p.pin_secs / 60).max(1),
         ai_provider: p.ai_provider.clone(),
+        activity_level: p.activity_level,
+        away_minutes,
     }
 }
 

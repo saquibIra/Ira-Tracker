@@ -29,6 +29,9 @@ pub struct Policy {
     pub keep_screenshots_days: i64,
     /// Which AI the server asks ("gemini", "anthropic"); named on the consent screen.
     pub ai_provider: String,
+    /// Measure the activity level (share of time with keyboard or mouse use). Off unless
+    /// the server says so.
+    pub activity_level: bool,
 }
 
 /// The Autotrack service of a solidtime server: `<server>/autotrack` (Caddy routes it there), or the
@@ -63,6 +66,7 @@ impl Default for Policy {
             review_at: "18:30".into(),
             keep_screenshots_days: 3,
             ai_provider: String::new(),
+            activity_level: false,
             excluded_apps: [
                 "1Password",
                 "Bitwarden",
@@ -204,6 +208,17 @@ impl<'a> Service<'a> {
             )
             .await?;
         Self::json(res).await
+    }
+
+    /// Activity levels of time blocks (running totals; the service keeps the latest).
+    pub async fn put_activity(&self, blocks: &[serde_json::Value]) -> Result<(), ApiError> {
+        self.send(
+            self.http
+                .put(format!("{}/v1/activity", self.base))
+                .json(&serde_json::json!({ "blocks": blocks })),
+        )
+        .await
+        .map(|_| ())
     }
 
     pub async fn submit_day(

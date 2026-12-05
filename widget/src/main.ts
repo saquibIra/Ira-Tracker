@@ -19,6 +19,8 @@ import {
   decidedBy,
   afterTurnOn,
   aiName,
+  activityText,
+  awayLines,
   bakedServer,
   defaultServer,
   duration,
@@ -57,16 +59,18 @@ async function renderIdle() {
     win.close();
     return;
   }
+  const lines = awayLines(away);
   app.innerHTML = `
     <div class="idle">
       <div class="idle-head">
-        <b>You were away for ${away.minutes} min</b>
-        <span class="muted">${hhmm(away.start)}–${hhmm(away.end)} · the timer kept running on ${esc(away.label)}</span>
+        <b>${esc(lines.head)}</b>
+        <span class="muted">${esc(lines.detail)}</span>
       </div>
       <div class="idle-actions">
-        <button data-a="keep" title="Count the away time">Keep</button>
-        <button data-a="discard" title="Remove the away time">Discard</button>
-        <button data-a="assign" title="Move the away time to another project">Assign to…</button>
+        <button data-a="resume" title="Continue from when you came back; the away time does not count">Resume</button>
+        <button data-a="count" title="The away time counts after all, then the timer continues">Count it</button>
+        <button data-a="assign" title="Put the away time on another project (a meeting, say)">Assign…</button>
+        <button data-a="dismiss" title="Leave the timer stopped">Stay stopped</button>
       </div>
       <div id="assign" class="assign" hidden>
         <input id="aq" class="search" placeholder="Assign away time to…" autocomplete="off" spellcheck="false" />
@@ -120,7 +124,7 @@ async function renderIdle() {
       const st = await invoke<UiState>("get_state");
       items = st.items;
       document.getElementById("assign")!.hidden = false;
-      await win.setSize(new LogicalSize(400, 440));
+      await win.setSize(new LogicalSize(420, 440));
       render();
       aq.focus();
     }),
@@ -145,7 +149,15 @@ async function renderAuto() {
           server does not keep the screenshot.</li>
         <li><b>What goes to solidtime.</b> Only the project, the times and a short note such
           as "Fixing invoice export".</li>
-        <li><b>Never captured.</b> <span id="excluded"></span>; nothing while paused, idle or locked.</li>
+        <li><b>When you're away.</b> After <span id="away"></span> without keyboard or mouse use
+          (an hour during a video call), or when the computer sleeps, the timer stops at the
+          moment you left. When you're back you choose: resume, count the time, or assign it
+          to another project. Quitting Time Pilot stops the timer too.</li>
+        <li id="activity-li"><b>Activity level.</b> For each block of time, the share with
+          keyboard or mouse use (for example 82%). Which keys you press, what you type and where
+          the mouse is are never recorded. You see it in your day review; your organization's
+          admins see it per day.</li>
+        <li><b>Never captured.</b> What you type; <span id="excluded"></span>; nothing while paused, away or locked.</li>
         <li><b>You stay in control.</b> Pick a project by hand at any time (auto-tracking
           then follows you for <span id="pin"></span>), pause it for private time from the tray
           menu, and in the end-of-day review fix projects and times, split blocks and delete
@@ -174,10 +186,12 @@ async function renderAuto() {
         ? `While tracking, once every ${every}, a small grayscale picture of the screen you are working on. It is kept only on this computer for ${plural(v.keep_days, "day")} so you can check your day in the review (you can delete any of them), then removed automatically.`
         : `Only when the window title is not enough, at most once every ${every}. Screenshots are not kept.`;
     document.getElementById("pin")!.textContent = plural(v.pin_minutes, "minute");
+    document.getElementById("away")!.textContent = plural(v.away_minutes, "minute");
+    document.getElementById("activity-li")!.hidden = !v.activity_level;
     document.getElementById("ai")!.textContent = aiName(v.ai_provider);
     document.getElementById("excluded")!.textContent = v.excluded.length
-      ? `Password managers and personal messengers (${v.excluded.join(", ")})`
-      : "Nothing is excluded by your admin";
+      ? `password managers and personal messengers (${v.excluded.join(", ")})`
+      : "nothing is excluded by your admin";
     document.getElementById("status")!.textContent = v.status;
     // Nothing to edit here once it is on, so the main button just closes the window.
     on.textContent = v.enabled ? "Done" : "I agree, turn on auto-tracking";
@@ -442,6 +456,7 @@ async function renderReview() {
                     ${e.error ? `<div class="error">Sync: ${esc(e.error)}</div>` : ""}
                   </div>
                   <span class="dur">${duration(r.secs)}</span>
+                  ${e.activity !== null ? `<span class="act" title="Share of this block with keyboard or mouse use">${esc(activityText(e.activity))}</span>` : ""}
                   <span class="tag">${e.auto ? "auto" : "manual"}</span>
                   <button class="icon split" title="Split this block in two">✂</button>
                   <button class="icon del" title="Delete this block">×</button>

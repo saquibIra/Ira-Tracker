@@ -34,6 +34,10 @@ export interface AutoView {
   pin_minutes: number;
   /** The AI the server asks ("gemini", "anthropic"); empty until the server was reached. */
   ai_provider: string;
+  /** The server asks for the activity level (share of time with keyboard or mouse use). */
+  activity_level: boolean;
+  /** Minutes without keyboard or mouse use after which the timer stops. */
+  away_minutes: number;
 }
 
 /** A screenshot kept on this computer for the review, with what auto-tracking decided. */
@@ -60,6 +64,8 @@ export interface EntryView {
   needs_review: boolean;
   running: boolean;
   error: string | null;
+  /** Share of the block with keyboard or mouse use, in percent (null until measured). */
+  activity: number | null;
 }
 
 export interface DayView {
@@ -99,13 +105,30 @@ export const MARK_SVG =
 export const bakedServer = (configured: string | undefined): string =>
   (configured ?? "").trim().replace(/\/+$/, "");
 
+/** A timer stopped because the person left (W6/W7), waiting for their decision. */
 export interface Away {
+  /** When they left: the stopped timer's end. */
   start: string;
-  end: string;
+  /** When they came back; null while still away. */
+  end: string | null;
   minutes: number;
   entry: string;
   label: string;
 }
+
+/** The away prompt's two lines, as plain text. */
+export function awayLines(a: Away, now: string = new Date().toISOString()): { head: string; detail: string } {
+  const back = a.end ?? now;
+  const what = a.label === "No project" ? "The timer" : a.label;
+  return {
+    head: `You were away for ${duration(a.minutes * 60)}`,
+    detail: `${hhmm(a.start)}–${hhmm(back)} · ${what} stopped at ${hhmm(a.start)}, so this time does not count yet.`,
+  };
+}
+
+/** "82% active" for a time block, or "" before a minute was measured. */
+export const activityText = (pct: number | null | undefined): string =>
+  pct === null || pct === undefined ? "" : `${Math.max(0, Math.min(100, Math.round(pct)))}% active`;
 
 /** Escapes text for use inside HTML element content and quoted attributes. */
 export const esc = (s: string): string =>
