@@ -45,7 +45,8 @@ Most of the time the desktop app decides locally (learned cache and keywords), s
 ## Privacy and security
 
 - **Screenshots stay in memory.** Requests over about 900 KB, or without a `Content-Length`, are rejected, so an upload can never spill to a temp file. The image is dropped as soon as the AI has answered.
-- **Nothing sensitive is persisted.** No table or log line contains a screenshot, window title or token. A test enforces this.
+- **Nothing sensitive is persisted.** No table or log line contains a screenshot, window title or token. A test enforces this, including the exact columns of the activity table.
+- **Activity level** (`PUT /v1/activity`, from the desktop app every 10 minutes): per time block only seconds observed and seconds with keyboard or mouse use; admins see it per person and day on the settings page (Days & activity). `TIMEPILOT_ACTIVITY_LEVEL=false` switches it off (the app then measures nothing).
 - **Per-engineer rate limit:** 40 calls per hour by default.
 - **Admin endpoints** require the solidtime `owner` or `admin` role. The admin page has a strict Content-Security-Policy and builds the page without `innerHTML`.
 - **The AI key (Gemini or Anthropic) exists only here.** Widgets never see it.

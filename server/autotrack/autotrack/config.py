@@ -108,6 +108,9 @@ class Settings:
     # Screenshots kept on each engineer's own computer for the day review (0 = none).
     # The service itself never stores screenshots.
     keep_screenshots_days: int = 3
+    # Activity level: the share of tracked time with keyboard or mouse use (never which keys
+    # or what is typed). Shown to the person in their day review and to admins per day.
+    activity_level: bool = True
 
     # Protection.
     rate_limit_per_hour: int = 40
@@ -207,6 +210,7 @@ class Settings:
             keep_screenshots_days=_int(
                 env, "TIMEPILOT_KEEP_SCREENSHOTS_DAYS", cls.keep_screenshots_days, 0, 14
             ),
+            activity_level=_bool(env, "TIMEPILOT_ACTIVITY_LEVEL", cls.activity_level),
             rate_limit_per_hour=_int(env, "TIMEPILOT_RATE_LIMIT_PER_HOUR", cls.rate_limit_per_hour, 1, 3600),
             max_image_bytes=_int(env, "TIMEPILOT_MAX_IMAGE_BYTES", cls.max_image_bytes, 10_000, 900_000),
         )
@@ -222,6 +226,7 @@ class Settings:
             "gemini_location": self.gemini_location if self.ai_provider == "gemini" else None,
             "capture_interval_secs": self.capture_interval_secs,
             "keep_screenshots_days": self.keep_screenshots_days,
+            "activity_level": self.activity_level,
             "solidtime_url": self.solidtime_url,
         }
 
@@ -244,6 +249,7 @@ class Settings:
             "review_at": self.review_at,
             "excluded_apps": list(self.excluded_apps),
             "keep_screenshots_days": self.keep_screenshots_days,
+            "activity_level": self.activity_level,
             # Named on the widget's consent screen.
             "ai_provider": self.ai_provider,
         }

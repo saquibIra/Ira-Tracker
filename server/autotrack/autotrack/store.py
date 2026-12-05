@@ -1,6 +1,7 @@
-"""SQLite storage: project hints, AI usage log and day submissions.
+"""SQLite storage: project hints, AI usage log, day submissions and activity levels.
 
-No screenshots, window titles or tokens are ever stored here.
+No screenshots, window titles, keystrokes or tokens are ever stored here. Activity is only
+the number of seconds with keyboard or mouse use per time block.
 """
 
 from __future__ import annotations
@@ -46,6 +47,23 @@ MIGRATIONS = (
         entries      INTEGER NOT NULL,
         PRIMARY KEY(org_id, member_id, day)
     );
+    """,
+    # 2: activity level per time block, as measured by the desktop app (`block_id` is the
+    #    app's id of the time entry; `day` the person's local date).
+    """
+    CREATE TABLE activity(
+        org_id        TEXT NOT NULL,
+        member_id     TEXT NOT NULL,
+        block_id      TEXT NOT NULL,
+        day           TEXT NOT NULL,
+        start         TEXT NOT NULL,
+        end           TEXT,
+        observed_secs INTEGER NOT NULL,
+        active_secs   INTEGER NOT NULL,
+        updated_at    TEXT NOT NULL,
+        PRIMARY KEY(org_id, member_id, block_id)
+    );
+    CREATE INDEX activity_day ON activity(org_id, day);
     """,
 )
 
@@ -186,6 +204,51 @@ class Store:
                      entries=excluded.entries""",
                 (org_id, member_id, day, _now(), total_secs, entries),
             )
+
+    # ---------- activity level ----------
+
+    def save_activity(self, org_id: str, member_id: str, blocks: list[dict]) -> None:
+        now = _now()
+        with self._lock:
+            self._db.execute("BEGIN")
+            try:
+                self._db.executemany(
+                    """INSERT INTO activity(org_id, member_id, block_id, day, start, end,
+                                            observed_secs, active_secs, updated_at)
+                       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(org_id, member_id, block_id) DO UPDATE SET
+                         day=excluded.day, start=excluded.start, end=excluded.end,
+                         observed_secs=excluded.observed_secs, active_secs=excluded.active_secs,
+                         updated_at=excluded.updated_at""",
+                    [
+                        (
+                            org_id,
+                            member_id,
+                            b["id"],
+                            b["day"],
+                            b["start"],
+                            b["end"],
+                            b["observed_secs"],
+                            b["active_secs"],
+                            now,
+                        )
+                        for b in blocks
+                    ],
+                )
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def activity(self, org_id: str, day: str) -> dict[str, dict]:
+        """Per member: seconds observed and seconds with keyboard/mouse use on that day."""
+        with self._lock:
+            rows = self._db.execute(
+                """SELECT member_id, SUM(observed_secs), SUM(active_secs), COUNT(*) FROM activity
+                   WHERE org_id=? AND day=? GROUP BY member_id""",
+                (org_id, day),
+            ).fetchall()
+        return {m: {"observed_secs": o, "active_secs": a, "blocks": n} for m, o, a, n in rows}
 
     def submissions(self, org_id: str, day: str) -> list[dict]:
         with self._lock:

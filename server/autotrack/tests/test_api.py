@@ -109,7 +109,20 @@ def test_usage_is_logged_without_any_content(client, claude, tmp_path):
     assert "secret-window-title" not in dump
     assert "engineer-token" not in dump
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert tables == {"hint", "usage", "day_submission"}
+    assert tables == {"hint", "usage", "day_submission", "activity"}
+    # Activity is numbers and times only: never keys, text, windows or positions.
+    activity_cols = {r[1] for r in db.execute("PRAGMA table_info(activity)")}
+    assert activity_cols == {
+        "org_id",
+        "member_id",
+        "block_id",
+        "day",
+        "start",
+        "end",
+        "observed_secs",
+        "active_secs",
+        "updated_at",
+    }
 
 
 def test_hints_flow_from_admin_to_widget(client):
@@ -282,3 +295,62 @@ def test_admin_sign_in_exchanges_the_code(make_client, fake_st):
 
 def test_admin_sign_in_needs_a_configured_client(client):
     assert client.post("/v1/admin/oauth/token", json=ADMIN_SIGN_IN).status_code == 503
+
+
+def _block(**over) -> dict:
+    now = datetime.now(UTC)
+    b = {
+        "id": "4f6c1d0e-1b1a-4c4e-9a59-0c1f2d3e4a5b",
+        "day": now.date().isoformat(),
+        "start": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "end": None,
+        "observed_secs": 3600,
+        "active_secs": 2700,
+    }
+    return {**b, **over}
+
+
+def test_activity_level_is_kept_per_block_and_shown_to_admins(client):
+    day = datetime.now(UTC).date().isoformat()
+    first, second = _block(), _block(id="b2", observed_secs=600, active_secs=300)
+    r = client.put("/v1/activity", headers=h(), json={"blocks": [first, second]})
+    assert r.status_code == 200 and r.json() == {"ok": True, "saved": 2}
+    # Sending a block again replaces its numbers (the app sends running totals).
+    r = client.put(
+        "/v1/activity", headers=h(), json={"blocks": [{**first, "observed_secs": 4200, "active_secs": 3000}]}
+    )
+    assert r.status_code == 200
+    s = client.get(f"/v1/admin/submissions?day={day}", headers=h(token=ADMIN)).json()
+    eng = next(m for m in s["members"] if m["member_id"] == "member-eng")
+    assert eng["activity"] == {"observed_secs": 4800, "active_secs": 3300, "blocks": 2}
+    admin = next(m for m in s["members"] if m["member_id"] == "member-admin")
+    assert admin["activity"] is None
+    # Employees cannot see anyone's activity.
+    assert client.get(f"/v1/admin/submissions?day={day}", headers=h()).status_code == 403
+
+
+def test_activity_level_validation(client):
+    def put(**over) -> int:
+        return client.put("/v1/activity", headers=h(), json={"blocks": [_block(**over)]}).status_code
+
+    assert put(observed_secs=600, active_secs=700) == 422, "more active than observed"
+    assert put(id="../etc") == 422
+    assert put(start="yesterday") == 422
+    assert put(observed_secs=90_000, active_secs=0) == 422
+    assert put(day=(datetime.now(UTC).date() + timedelta(days=10)).isoformat()) == 400
+    assert client.put("/v1/activity", json={"blocks": []}).status_code == 401
+    too_many = [_block(id=f"b{i}") for i in range(501)]
+    assert client.put("/v1/activity", headers=h(), json={"blocks": too_many}).status_code == 422
+
+
+def test_activity_level_can_be_switched_off(make_client):
+    with make_client(TIMEPILOT_ACTIVITY_LEVEL="false") as c:
+        assert c.get("/v1/config", headers=h()).json()["activity_level"] is False
+        assert c.put("/v1/activity", headers=h(), json={"blocks": [_block()]}).json()["saved"] == 0
+        day = datetime.now(UTC).date().isoformat()
+        eng = next(
+            m
+            for m in c.get(f"/v1/admin/submissions?day={day}", headers=h(token=ADMIN)).json()["members"]
+            if m["member_id"] == "member-eng"
+        )
+        assert eng["activity"] is None

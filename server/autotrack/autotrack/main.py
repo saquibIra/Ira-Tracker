@@ -17,7 +17,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.datastructures import UploadFile
 
 from . import logs
@@ -77,6 +77,30 @@ class HintIn(BaseModel):
 class SubmitIn(BaseModel):
     total_secs: int = Field(ge=0, le=86_400)
     entries: int = Field(ge=0, le=2000)
+
+
+UTC_TIME = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
+
+
+class ActivityBlock(BaseModel):
+    """One time block's activity level: seconds observed and seconds with keyboard/mouse use."""
+
+    id: str = Field(pattern=r"^[A-Za-z0-9-]{1,64}$")
+    day: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    start: str = Field(pattern=UTC_TIME)
+    end: str | None = Field(default=None, pattern=UTC_TIME)
+    observed_secs: int = Field(ge=0, le=86_400)
+    active_secs: int = Field(ge=0, le=86_400)
+
+    @model_validator(mode="after")
+    def active_within_observed(self) -> ActivityBlock:
+        if self.active_secs > self.observed_secs:
+            raise ValueError("active_secs cannot exceed observed_secs")
+        return self
+
+
+class ActivityIn(BaseModel):
+    blocks: list[ActivityBlock] = Field(max_length=500)
 
 
 def create_app(
@@ -407,6 +431,22 @@ def create_app(
         log.info("day submitted", extra={"member": c.member_id, "day": day, "total_secs": body.total_secs})
         return {"ok": True}
 
+    @app.put("/v1/activity")
+    async def put_activity(body: ActivityIn, c: Caller = Depends(caller)):
+        """Activity levels of the caller's time blocks (sent by the desktop app)."""
+        if not settings.activity_level:
+            return {"ok": True, "saved": 0}  # switched off on this server: nothing is kept
+        today = datetime.now(UTC).date()
+        for b in body.blocks:
+            try:
+                d = date.fromisoformat(b.day)
+            except ValueError:
+                raise HTTPException(400, "Invalid day") from None
+            if d > today + timedelta(days=1) or d < today - timedelta(days=62):
+                raise HTTPException(400, "Day out of range")
+        store.save_activity(c.org_id, c.member_id, [b.model_dump() for b in body.blocks])
+        return {"ok": True, "saved": len(body.blocks)}
+
     # ---------- admin page (works at / and behind a path prefix such as /autotrack) ----------
 
     @app.get("/admin")
@@ -468,16 +508,22 @@ def create_app(
             log.warning("could not load members from solidtime", extra={"error": str(e)})
             members = []
         submitted = {s["member_id"]: s for s in store.submissions(c.org_id, day)}
+        activity = store.activity(c.org_id, day)
         rows = [
             {
                 "member_id": m["id"],
                 "name": m.get("name") or "",
                 "submitted": submitted.pop(m["id"], None),
+                "activity": activity.pop(m["id"], None),
             }
             for m in members
             if m.get("role") != "placeholder"
         ]
-        rows += [{"member_id": k, "name": "", "submitted": v} for k, v in submitted.items()]
+        rows += [
+            {"member_id": k, "name": "", "submitted": v, "activity": activity.pop(k, None)}
+            for k, v in submitted.items()
+        ]
+        rows += [{"member_id": k, "name": "", "submitted": None, "activity": v} for k, v in activity.items()]
         return {"day": day, "members": rows}
 
     @app.exception_handler(json.JSONDecodeError)

@@ -232,6 +232,10 @@ $("usage-days").addEventListener("change", loadUsage);
 
 const hm = (secs) => `${Math.floor(secs / 3600)}h ${String(Math.floor((secs % 3600) / 60)).padStart(2, "0")}m`;
 
+/** "82% of 7h 30m", or a dash when the app measured nothing that day. */
+const activityText = (a) =>
+  a && a.observed_secs > 0 ? `${Math.round((100 * a.active_secs) / a.observed_secs)}% of ${hm(a.observed_secs)}` : "—";
+
 async function loadDays() {
   try {
     const d = await api(`/v1/admin/submissions?day=${encodeURIComponent($("day").value)}`);
@@ -242,6 +246,7 @@ async function loadDays() {
           el("td", { text: m.submitted ? new Date(m.submitted.submitted_at).toLocaleString() : "Not submitted" }),
           el("td", { text: m.submitted ? hm(m.submitted.total_secs) : "" }),
           el("td", { text: m.submitted ? String(m.submitted.entries) : "" }),
+          el("td", { text: activityText(m.activity) }),
         ]),
       ),
     );

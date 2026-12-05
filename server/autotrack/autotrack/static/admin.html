@@ -32,7 +32,7 @@
       <nav>
         <button data-tab="projects" class="tab active">Project hints</button>
         <button data-tab="usage" class="tab">AI usage</button>
-        <button data-tab="days" class="tab">Day submissions</button>
+        <button data-tab="days" class="tab">Days &amp; activity</button>
       </nav>
 
       <div id="tab-projects" class="card">
@@ -65,10 +65,11 @@
       </div>
 
       <div id="tab-days" class="card" hidden>
-        <h2>Day submissions</h2>
+        <h2>Days &amp; activity</h2>
+        <p class="muted">Activity: the share of the time the desktop app tracked with keyboard or mouse use. Which keys, what was typed and where the mouse was are never recorded.</p>
         <label>Day <input id="day" type="date" /></label>
         <table>
-          <thead><tr><th>Engineer</th><th>Submitted</th><th>Tracked</th><th>Entries</th></tr></thead>
+          <thead><tr><th>Engineer</th><th>Submitted</th><th>Tracked</th><th>Entries</th><th>Activity</th></tr></thead>
           <tbody id="days"></tbody>
         </table>
       </div>
