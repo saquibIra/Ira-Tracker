@@ -43,7 +43,9 @@ That's it. The tray icon turns teal when a timer runs, and switching between pro
 - **When:** a small grayscale screenshot every 5 minutes while tracking.
 - **Where it's kept:** only on **your** computer, for 3 days. You can delete any of them in the review.
 - **The AI:** when the window title isn't enough, the screenshot goes to the Time Pilot server, which asks the AI which project it is. The server doesn't keep it.
-- **Never captured:** keystrokes, mouse activity, password managers, personal messengers, or anything while paused or locked.
+- **When you're away:** after 10 minutes without keyboard or mouse use (an hour during a video call), or when the computer sleeps, the timer stops at the moment you left. When you're back, choose **Resume**, **Count it** or **Assign…**. Quitting Time Pilot stops the timer too.
+- **Activity level:** for each block of time, the share with keyboard or mouse use (for example 82%). You see it in your day review; your organization's admins see it per day.
+- **Never captured:** what you type, which keys you press, where the mouse is, password managers, personal messengers, or anything while paused, away or locked.
 
 ## Problems?
 

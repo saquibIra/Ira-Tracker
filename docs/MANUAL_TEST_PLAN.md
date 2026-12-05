@@ -80,14 +80,20 @@ Threshold is 30 s because of `TIMEPILOT_IDLE_SECS=30` (default 10 min).
 
 | # | Do this | Expect |
 |---|---------|--------|
-| 23 | Start a timer; don't touch keyboard or mouse for 40 s; then move the mouse | Within ~3 s a prompt appears top-right: "You were away for 0 min … the timer kept running on …". It does **not** take focus (typing continues in your current app) |
-| 24 | Click **Keep** | Prompt closes; one continuous entry |
-| 25 | Repeat 23, click **Discard** | The entry ends when you left; a new entry for the same project starts when you came back (a gap on the platform) |
-| 26 | Repeat 23, click **Assign to…**, pick another project | The away time becomes its own entry on that project; the original timer continues |
-| 27 | Lock the screen (**Ctrl+Cmd+Q**) for 40 s, unlock | Same prompt (W7) |
-| 28 | Sleep the Mac (Apple menu → Sleep) for 1 min, wake | Same prompt (W7) |
-| 29 | Stop the timer, stay idle 40 s, return | **No** prompt (only tracked time is checked) |
-| 30 | Start a timer, idle 40 s, don't answer the prompt; click the tray icon | Menu shows "Away N min — Keep / Discard / Assign…"; clicking it brings the prompt back |
+| 23 | Start a timer; don't touch keyboard or mouse for 40 s | The timer stops by itself (tray icon grey; tray: "Stopped at HH:MM: you were away"); the entry ends at your last input, not 40 s later |
+| 24 | Move the mouse | Within ~3 s a prompt appears top-right: "You were away for 1m … stopped at …". It does **not** take focus (typing continues in your current app) |
+| 25 | Click **Resume** | The same project starts again from when you came back; the away time is a gap |
+| 26 | Repeat 23–24, click **Count it** | The stopped entry is extended to when you came back and the timer continues |
+| 27 | Repeat 23–24, click **Assign…**, pick another project | The away time becomes its own entry on that project; the original timer continues after it |
+| 28 | Repeat 23–24, click **Stay stopped** | Prompt closes; nothing runs |
+| 29 | Lock the screen (**Ctrl+Cmd+Q**) for 40 s, unlock; sleep the Mac 1 min, wake | The timer stopped when you left; the prompt appears right after you are back (W7) |
+| 30 | Start a timer, idle 40 s, come back but don't answer; click the tray icon | Menu shows "Away since HH:MM (N min) — Resume / Count / Assign…"; clicking it brings the prompt back. Auto-tracking (if on) starts timing again meanwhile |
+| 30a | With auto-tracking on, put a Zoom/Teams/Meet window in front and stay idle 40 s | The timer keeps running (video calls get an hour) |
+| 30b | Start a timer, then **Quit Time Pilot** | The timer stops at once, also on the website within a few seconds |
+| 30c | Start a timer, then force-quit Time Pilot (Activity Monitor) and wait more than the idle threshold; start it again | The timer ended when the app was last alive; the prompt appears once you touch the mouse |
+| 30d | With a timer running, close the laptop for 30 min | On the website the timer ends within ~25 min, at the app's last report; after waking, the app agrees |
+| 30e | Stop the running timer on the website | Within 5 minutes the desktop app stops it too |
+| 30f | Work 30 min with auto-tracking on, then open **Review today…** | Each block shows "NN% active"; the admin sees the same day under Auto-tracking settings → **Days & activity** |
 
 ### B6. AI auto-tracking (AT1–AT8)
 

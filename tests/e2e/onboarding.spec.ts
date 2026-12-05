@@ -279,17 +279,55 @@ test('desktop tokens: exchange, short lifetime, refresh, API and Autotrack acces
     expect(cfg.status()).toBe(200);
     expect((await cfg.json()).ai_provider).toBeTruthy();
 
-    // The AI (production: Gemini) recognizes the project from a window title, as for the app.
     const project = projects.find((p: { name: string }) => p.name === PROJECT);
+    const memberId = memberships[0].id;
+    const utc = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+
+    // The desktop app reports its running timer; the server answers whether it still runs.
+    const started = utc(Date.now() - 10 * 60_000);
+    const entry = { member_id: memberId, project_id: project.id, start: started, end: null, billable: false, description: 'e2e' };
+    const created = await request.post(`/api/v1/organizations/${orgId}/time-entries`, { headers: auth, data: entry });
+    expect(created.status(), await created.text()).toBe(201);
+    const entryId = (await created.json()).data.id;
+    const seenApi = `/api/v1/organizations/${orgId}/time-entries/${entryId}/timepilot-seen`;
+    const seen = await request.post(seenApi, { headers: auth });
+    expect(seen.status(), await seen.text()).toBe(200);
+    expect((await seen.json()).data).toEqual({ running: true, end: null, continued: false });
+    expect((await request.post(seenApi, { headers: { Accept: 'application/json' } })).status()).toBe(401);
+    // Stopped on the website: the app is told, and nothing restarts it.
+    const ended = utc(Date.now());
+    const stopped = await request.put(`/api/v1/organizations/${orgId}/time-entries/${entryId}`, {
+        headers: auth,
+        data: { ...entry, end: ended },
+    });
+    expect(stopped.ok(), await stopped.text()).toBeTruthy();
+    const after = (await (await request.post(seenApi, { headers: auth })).json()).data;
+    expect(after).toMatchObject({ running: false, continued: false });
+
+    // The activity level of that block, as the app sends it (numbers only).
+    const activity = await request.put(`${AUTOTRACK}/v1/activity`, {
+        headers: { ...auth, 'X-TimePilot-Org': orgId },
+        data: { blocks: [{ id: entryId, day: started.slice(0, 10), start: started, end: ended, observed_secs: 600, active_secs: 480 }] },
+    });
+    expect(activity.status(), await activity.text()).toBe(200);
+    expect((await activity.json()).saved).toBe(1);
+
+    // The AI (production: Gemini) recognizes the project from a window title, as for the app.
     const classified = await request.post(`${AUTOTRACK}/v1/classify`, {
         headers: { ...auth, 'X-TimePilot-Org': orgId },
         multipart: { app: 'Figma', title: `${PROJECT} – homepage hero – Figma` },
         timeout: 60_000,
     });
-    expect(classified.status(), await classified.text()).toBe(200);
-    const answer = await classified.json();
-    expect(answer.model).toBeTruthy();
-    expect(answer.project_id).toBe(project.id);
+    const detail = await classified.text();
+    if (classified.status() === 503 && detail.includes('AI unavailable')) {
+        // The AI provider refuses (billing, quota): reported, not a Time Pilot failure.
+        test.info().annotations.push({ type: 'AI unavailable', description: detail });
+    } else {
+        expect(classified.status(), detail).toBe(200);
+        const answer = JSON.parse(detail);
+        expect(answer.model).toBeTruthy();
+        expect(answer.project_id).toBe(project.id);
+    }
 
     const refreshed = await request.post('/oauth/token', {
         form: { grant_type: 'refresh_token', client_id: info.desktop_client_id, refresh_token: t.refresh_token, scope: SCOPES },
@@ -313,6 +351,12 @@ test('the admin signs in to the auto-tracking settings through the browser', asy
     await expect(page.getByRole('heading', { name: 'Project hints' })).toBeVisible();
     expect(page.url()).not.toContain('code=');
     await expect(page.getByText(PROJECT)).toBeVisible();
+    // The employee's activity level for the day (sent by the desktop step above).
+    await page.getByRole('button', { name: 'Days & activity' }).click();
+    const today = new Date(Date.now() - 10 * 60_000).toISOString().slice(0, 10);
+    await page.locator('#day').fill(today);
+    await page.locator('#day').dispatchEvent('change');
+    await expect(page.getByRole('row').filter({ hasText: 'Bob Builder' })).toContainText('80% of 0h 10m');
     await ctx.close();
 });
 

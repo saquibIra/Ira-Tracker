@@ -57,7 +57,9 @@ Create a Gemini API key at https://aistudio.google.com in a Google project **wit
 
 ## Settings
 
-`/opt/timepilot-data/autotrack.env`: screenshot interval (5 min), retention (3 days), review reminder (18:30), models and thresholds. Edit it, then re-run the deploy; desktop apps pick up changes within an hour.
+`/opt/timepilot-data/autotrack.env`: screenshot interval (5 min), retention (3 days), review reminder (18:30), models and thresholds, `TIMEPILOT_ACTIVITY_LEVEL` (activity level on/off). Edit it, then re-run the deploy; desktop apps pick up changes within an hour.
+
+Runaway timers: the web app ends a desktop timer whose app has not reported for 20 minutes (laptop closed, shut down) at its last report; `TIMEPILOT_STALE_TIMER_MINUTES` in `/opt/timepilot-data/laravel.env` changes that. Check it by hand: `sudo docker compose -p timepilot exec scheduler php artisan timepilot:stop-stale-timers`.
 
 ## Logs
 

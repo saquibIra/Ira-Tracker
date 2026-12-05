@@ -35,8 +35,8 @@ The widget and platform became **Time Pilot**, a commercial SaaS. The web platfo
 | W3 | Tray lists 5 most recent project/task pairs; one click switches | Must | ✅ | `refresh_tray`, `db::recent` |
 | W4 | Global hotkey (Cmd/Ctrl+Shift+T) opens fuzzy quick switcher over assigned projects/tasks | Must | ✅ | Lists what solidtime returns for the user: for employees, their projects (+ public ones); admins see all |
 | W5 | Optional one-line description, editable while running | Must | ✅ | Single line, max 500 chars (`input::description`) |
-| W6 | Idle 10 min (configurable) → Keep / Discard / Assign | Must | ✅ | `idle.rs`; threshold from `idle_minutes` setting (default 10). Needs manual test on device |
-| W7 | Screen lock and sleep treated as idle; same prompt | Must | ✅ | Lock = no input; sleep = wall-clock jump. Needs manual test on device |
+| W6 | Idle 10 min (configurable) → Keep / Discard / Assign | Must | ✅ | `idle.rs`. Changed 5 Dec 2026 (project owner): the timer **stops** at the last input once 10 min pass (an hour with a video call in front) instead of running until the person answers; on return Resume / Count it (= Keep) / Assign… / Stay stopped; ignoring it leaves the timer stopped. Needs manual test on device |
+| W7 | Screen lock and sleep treated as idle; same prompt | Must | ✅ | Lock = no input; sleep = wall-clock jump; stops at the last input before. Quit stops the timer; after a crash/power loss the next start ends it when the app was last alive. Server safety net (5 Dec 2026): the app reports a running timer every 5 min (`timepilot-seen`), the web app ends timers silent for 20 min at the last report (`timepilot:stop-stale-timers`) and continues them if the app was only offline. Needs manual test on device |
 | W8 | End-of-day review at 18:30: blocks, gaps, edit, Submit | Must | ✅ | `review.rs`: day view (blocks + gaps ≥ 5 min, screenshots), reassign/describe/delete, edit times, split, Submit (blocked while "Needs review" blocks remain) stored on the Autotrack service; reminder toast at `review_at` (non-focus, 8 s). Needs manual test on device |
 | W9 | Offline queue; no loss on crash/reboot | Must | ✅ | SQLite WAL + `synchronous=FULL`; duplicate-safe creates (`create_attempted` + lookup) |
 | W10 | Start/stop/switch instant locally; async sync | Must | ✅ | All actions write SQLite first |
@@ -78,7 +78,7 @@ Platforms: the document requires **macOS and Windows** (acceptance criteria) and
 | Disk | SQLite < 10 MB | ✅ synced entries older than 7 days are pruned |
 | Context polling (W12) | event-driven or ≤ 30 s, only while running | ✅ auto-tracking reads the front window every 20 s, only while enabled, not paused and not idle |
 | UI | no focus stealing; toasts non-modal, auto-dismiss 8 s | ✅ idle prompt opens without focus; only user-invoked windows take focus |
-| Privacy | changed 19 Nov 2026: no keystrokes or mouse tracking; window titles and screenshots only for opted-in auto-tracking | ✅ see AT1, AT4, AT6. Idle detection still reads only "seconds since last input" |
+| Privacy | changed 19 Nov 2026: no keystrokes or mouse tracking; window titles and screenshots only for opted-in auto-tracking. Changed 5 Dec 2026 (project owner): **activity level** per block (share of 30-s checks with any input), seen by the person and their admins | ✅ see AT1, AT4, AT6. Idle detection and activity read only "seconds since last input": never keys, text or positions. Consent v5; `TIMEPILOT_ACTIVITY_LEVEL=false` turns it off |
 
 ## Server side
 
@@ -120,6 +120,8 @@ Platforms: the document requires **macOS and Windows** (acceptance criteria) and
 - Does Ira already hold Windows and Apple code-signing certificates?
 
 ## Points to confirm with Arvind (found while building)
+
+- **Activity level and auto-stop (5 Dec 2026, project owner):** each person's share of tracked time with keyboard or mouse use is shown to them and their admins (never keys or content; consent v5), and timers stop after 10 minutes away. Employees should get a written notice (and HR/legal sign-off, e.g. under India's DPDP Act) before rollout; the download page, install guide and consent screen describe it.
 
 - **Auto-tracking consent and data protection:** engineers see a consent screen, but employees should also get a written notice (and HR/legal sign-off) before rollout. Screenshots and window titles are sent to the server's AI provider for classification (production: Google Gemini API; or Anthropic), and the consent screen names it. Check the provider's data-use and retention terms (e.g. paid Gemini API tier, Anthropic zero-data-retention) before rollout.
 - **No email yet (25 Nov 2026):** invitations, admin links and password resets are shared by hand (copy buttons); the "forgot password" email is replaced by a Super Admin **Password link**. Decide when to add real email.
