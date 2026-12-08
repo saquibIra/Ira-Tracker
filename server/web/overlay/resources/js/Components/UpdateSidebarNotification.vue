@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// Time Pilot: the sidebar card links to the desktop app and, for admins, the
-// auto-tracking settings. It replaces solidtime's release notes.
-import { ComputerDesktopIcon, SparklesIcon } from '@heroicons/vue/20/solid';
+// Time Pilot: the sidebar card links to the desktop app and, for admins, the team report
+// and the auto-tracking settings. It replaces solidtime's release notes.
+import { ChartBarIcon, ComputerDesktopIcon, SparklesIcon } from '@heroicons/vue/20/solid';
 import { canUpdateOrganization } from '@/utils/permissions';
 </script>
 
@@ -17,6 +17,13 @@ import { canUpdateOrganization } from '@/utils/permissions';
                 class="flex items-center gap-1.5 rounded px-1 py-1 text-xs text-text-secondary hover:bg-card-background-active hover:text-text-primary">
                 <ComputerDesktopIcon class="w-3.5 text-icon-default" />
                 Get the desktop app
+            </a>
+            <a
+                v-if="canUpdateOrganization()"
+                href="/autotrack/admin/#team"
+                class="flex items-center gap-1.5 rounded px-1 py-1 text-xs text-text-secondary hover:bg-card-background-active hover:text-text-primary">
+                <ChartBarIcon class="w-3.5 text-icon-default" />
+                Team report
             </a>
             <a
                 v-if="canUpdateOrganization()"

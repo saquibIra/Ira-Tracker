@@ -93,7 +93,7 @@ Threshold is 30 s because of `TIMEPILOT_IDLE_SECS=30` (default 10 min).
 | 30c | Start a timer, then force-quit Time Pilot (Activity Monitor) and wait more than the idle threshold; start it again | The timer ended when the app was last alive; the prompt appears once you touch the mouse |
 | 30d | With a timer running, close the laptop for 30 min | On the website the timer ends within ~25 min, at the app's last report; after waking, the app agrees |
 | 30e | Stop the running timer on the website | Within 5 minutes the desktop app stops it too |
-| 30f | Work 30 min with auto-tracking on, then open **Review today…** | Each block shows "NN% active"; the admin sees the same day under Auto-tracking settings → **Days & activity** |
+| 30f | Work 30 min with auto-tracking on, then open **Review today…** | Each block shows "NN% active"; the admin sees it in the sidebar → **Team report** (per person and per day: tracked, active, idle, activity; **Download per person / per day (CSV)** opens in Excel) |
 
 ### B6. AI auto-tracking (AT1–AT8)
 

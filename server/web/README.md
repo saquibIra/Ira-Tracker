@@ -19,7 +19,7 @@ docker build -t time-pilot/web:dev .        # local; production builds it on the
 |---|---|
 | Brand: logo, teal theme, navy dark mode, favicons, app name from `APP_NAME` | `overlay/resources/js/Components/*`, `overlay/public/*`, `patches.mjs` (accent colours, `config/app.php`) |
 | Sign-in pages: split layout with the product story; "ask your admin" instead of a sign-up link | `AuthenticationCard.vue`, patch to `Login.vue` |
-| Sidebar card: desktop app, auto-tracking settings, source code | `UpdateSidebarNotification.vue` |
+| Sidebar card: desktop app, team report (admins), auto-tracking settings, source code | `UpdateSidebarNotification.vue` |
 | Super Admin: **New organization** (with its admin as owner), its set-password link to copy, **Admin link**, **Password link** on Users; **Resend admin email** only when email is on | `ListOrganizations.php`, `TimePilotPasswordLink.php`, `TimePilotOnboardingService.php`, `TimePilotAdminWelcomeMail.php`, patch to `UserResource.php` |
 | Email off: invite link to copy after inviting and on each pending invitation; email-only buttons hidden (`timepilot.mail` shared prop) | `TimePilotInvitationLinkController.php` (+ route patch to `routes/api.php`), `TimePilotInviteLinkModal.vue`, `utils/timepilotInviteLink.ts`, patches to `MemberInviteModal.vue`, `InvitationMoreOptionsDropdown.vue`, `InvitationTableRow.vue`, `Members.vue`, `Login.vue`, `HandleInertiaRequests.php` |
 | Invitations and password links: people without an account set a password on the link (account verified by the link); the same page resets a forgotten password | `TimePilotJoinController.php`, `Pages/TimePilot/SetPassword.vue`, patch to `OrganizationInvitationController.php` |
