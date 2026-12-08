@@ -1,0 +1,15 @@
+# Local stand-in for production's Caddy: the web app, with the Autotrack service under
+# /autotrack (the web app's Reporting → Team calls it there, like in production).
+{
+	auto_https off
+	admin off
+}
+
+:8000 {
+	handle_path /autotrack/* {
+		reverse_proxy autotrack:8010
+	}
+	handle {
+		reverse_proxy app:8000
+	}
+}

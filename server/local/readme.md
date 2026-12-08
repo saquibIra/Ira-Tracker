@@ -4,7 +4,7 @@ The Time Pilot web platform (built from `../web`), Postgres and the Autotrack se
 
 | Address | What |
 |---|---|
-| http://localhost:8000 | web platform (Super Admin panel at `/admin`) |
+| http://localhost:8000 | web platform (Super Admin panel at `/admin`); `/autotrack` reaches the Autotrack service as in production (Caddy, `Caddyfile`) |
 | http://localhost:8010 | Autotrack service (settings page at `/admin/`) |
 
 ## First run

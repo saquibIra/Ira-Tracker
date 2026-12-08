@@ -88,7 +88,7 @@ Platforms: the document requires **macOS and Windows** (acceptance criteria) and
 | Master data: customers → projects → tasks, billable flags, rates, internal projects | ✅ demo data via `server/seed/seed_demo.py`; real data ⬜ |
 | Phase 0 pilot with official solidtime desktop app | ⬜ needs the desktop OAuth client (see server/README.md) |
 | Autotrack service (FastAPI, `server/autotrack`): auto-tracking classify, policy, hints admin page, usage/cost log, day submissions | ✅ local (port 8010, bound to 127.0.0.1 in Docker). Azure + HTTPS ⬜ |
-| Team report for HR/admins (asked by the project owner, 8 Dec 2026): per person and per day, tracked hours (timesheets), active and idle time (activity level), activity %, days submitted; CSV per person / per day | ✅ Autotrack `GET /v1/admin/team` (`team.py`), settings page **Team** tab, sidebar **Team report**; pytest + e2e |
+| Team report for HR/admins (asked by the project owner, 8 Dec 2026): per person and per day, tracked hours (timesheets), active and idle time (activity level), activity %, days submitted; CSV per person / per day | ✅ Web app **Reporting → Team** (`ReportingTeam.vue`) over Autotrack `GET /v1/admin/team` (`team.py`, session or token); pytest + e2e |
 | Reconciliation jobs R1–R6, period lock, reports, notifications (to be added to the Autotrack service) | ⬜ |
 
 ## Reconciliation rules

@@ -215,6 +215,46 @@ const patches = [
             "            'is_impersonating' => app(ImpersonateManager::class)->isImpersonating(),\n            'timepilot' => ['mail' => \\App\\Service\\TimePilotOnboardingService::mailEnabled()], // Time Pilot\n",
         why: 'share whether email is on',
     },
+    // ---- Reporting → Team: hours, active and idle time per person and day -----------------
+    {
+        file: 'routes/web.php',
+        find: "    })->name('reporting.shared');\n",
+        replace:
+            "    })->name('reporting.shared');\n\n    Route::get('/reporting/team', function () { // Time Pilot\n        return Inertia::render('TimePilot/ReportingTeam');\n    })->name('reporting.team');\n",
+        why: 'team report page',
+    },
+    {
+        file: 'resources/js/Components/Common/Reporting/ReportingTabNavbar.vue',
+        find: "import { canViewReport } from '@/utils/permissions';",
+        replace: "import { canUpdateOrganization, canViewReport } from '@/utils/permissions';",
+        why: 'team tab permission',
+    },
+    {
+        file: 'resources/js/Components/Common/Reporting/ReportingTabNavbar.vue',
+        find: "    active: 'reporting' | 'detailed' | 'shared';",
+        replace: "    active: 'reporting' | 'detailed' | 'shared' | 'team';",
+        why: 'team tab',
+    },
+    {
+        file: 'resources/js/Components/Common/Reporting/ReportingTabNavbar.vue',
+        find: "            href: route('reporting.shared'),\n        });\n    }\n    return items;",
+        replace:
+            "            href: route('reporting.shared'),\n        });\n    }\n    // Time Pilot: hours, active and idle time per person and day (owners and admins).\n    if (canUpdateOrganization()) {\n        items.push({ value: 'team', label: 'Team', href: route('reporting.team') });\n    }\n    return items;",
+        why: 'team tab',
+    },
+    {
+        file: 'resources/js/Layouts/AppLayout.vue',
+        find: "                                        route: 'reporting.shared',\n                                        show: canViewReport(),\n                                    },\n",
+        replace:
+            "                                        route: 'reporting.shared',\n                                        show: canViewReport(),\n                                    },\n                                    {\n                                        title: 'Team',\n                                        route: 'reporting.team',\n                                        show: canUpdateOrganization(),\n                                    },\n",
+        why: 'team report in the sidebar',
+    },
+    {
+        file: 'resources/js/Layouts/AppLayout.vue',
+        find: "                                    route().current('reporting.shared')\n",
+        replace: "                                    route().current('reporting.shared') ||\n                                    route().current('reporting.team')\n",
+        why: 'team report in the sidebar',
+    },
     // ---- desktop timers: still running? (auto-stop when the app goes silent) ---------------
     {
         file: 'routes/api.php',

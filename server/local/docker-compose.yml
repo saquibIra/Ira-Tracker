@@ -2,8 +2,9 @@
 # ../web) and the Autotrack service. Email is off, as in production: admins copy the
 # set-password and invitation links in the app.
 #
-#   http://localhost:8000   web app (Super Admin panel at /admin)
-#   http://localhost:8010   Autotrack service (the desktop app's AI and settings)
+#   http://localhost:8000   web app (Super Admin panel at /admin), and like in production
+#                           the Autotrack service under /autotrack (Caddy, ./Caddyfile)
+#   http://localhost:8010   Autotrack service directly (the desktop app's AI and settings)
 #
 #   cp laravel.env.example laravel.env   # then fill in the keys, see readme.md
 #   docker compose up -d --build
@@ -23,7 +24,6 @@ x-web: &web
 services:
   app:
     <<: *web
-    ports: ["127.0.0.1:8000:8000"]
     environment:
       CONTAINER_MODE: http
     healthcheck:
@@ -77,6 +77,16 @@ services:
       - autotrack-data:/data
     networks: [internal]
     depends_on: [app]
+
+  # Like production's Caddy: the web app, and the Autotrack service under /autotrack.
+  edge:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["127.0.0.1:8000:8000"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks: [internal]
+    depends_on: [app, autotrack]
 
 networks:
   internal:

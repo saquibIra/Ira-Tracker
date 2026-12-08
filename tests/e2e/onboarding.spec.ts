@@ -351,30 +351,37 @@ test('the admin signs in to the auto-tracking settings through the browser', asy
     await expect(page.getByRole('heading', { name: 'Project hints' })).toBeVisible();
     expect(page.url()).not.toContain('code=');
     await expect(page.getByText(PROJECT)).toBeVisible();
-    // Team: hours from the timesheet, active/idle from the activity the desktop step sent.
-    await page.getByRole('button', { name: 'Team', exact: true }).click();
-    const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    await page.locator('#team-from').fill(ymd(new Date(Date.now() - 36 * 3600_000)));
-    await page.locator('#team-to').fill(ymd(new Date(Date.now() + 36 * 3600_000)));
-    await page.locator('#team-to').dispatchEvent('change');
-    const person = page.locator('#team-people tr').filter({ hasText: 'Bob Builder' });
-    await expect(person).toContainText('0h 10m'); // tracked
-    await expect(person).toContainText('0h 08m'); // active (480 of 600 s)
-    await expect(person).toContainText('0h 02m'); // idle
+    await ctx.close();
+});
+
+test('the admin sees each person\'s hours, active and idle time under Reporting → Team', async ({ browser }) => {
+    test.skip(!adminState, 'needs the admin');
+    const ctx = await browser.newContext({ storageState: adminState, acceptDownloads: true });
+    const page = await ctx.newPage();
+    await page.goto('/reporting/team');
+    // Hours from the timesheet, active/idle from the activity the desktop step sent.
+    const person = page.getByTestId('team_people').getByRole('row').filter({ hasText: 'Bob Builder' });
+    await expect(person).toContainText('0h 10min'); // tracked
+    await expect(person).toContainText('0h 08min'); // active (480 of 600 s)
+    await expect(person).toContainText('0h 02min'); // idle
     await expect(person).toContainText('80%');
-    const [download] = await Promise.all([
-        page.waitForEvent('download'),
-        page.getByRole('button', { name: 'Download per person (CSV)' }).click(),
-    ]);
+    await expect(page.getByTestId('team_days').getByRole('row').filter({ hasText: 'Bob Builder' })).toContainText('80%');
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('team_export_people').click()]);
     expect(download.suggestedFilename()).toMatch(/^time-pilot-people-\d{4}-\d{2}-\d{2}-to-\d{4}-\d{2}-\d{2}\.csv$/);
-    const csv = (await download.createReadStream())!;
     let text = '';
-    for await (const chunk of csv) text += chunk.toString();
+    for await (const chunk of (await download.createReadStream())!) text += chunk.toString();
     expect(text).toContain('Person,Email,Days worked,Tracked (h)');
     expect(text).toMatch(/Bob Builder,tp-employee-[^,]+,1,0\.17,0\.17,0\.17,0\.13,0\.03,80,0/);
-    // The sidebar's "Team report" link opens this tab directly.
-    await page.goto(`${AUTOTRACK}/admin/#team`);
-    await expect(page.locator('#tab-team')).toBeVisible();
+    await ctx.close();
+});
+
+test('an employee does not see the team report', async ({ browser }) => {
+    test.skip(!employeeState, 'needs the employee');
+    const ctx = await browser.newContext({ storageState: employeeState });
+    const page = await ctx.newPage();
+    await page.goto('/reporting/team');
+    await expect(page.getByText('Only organization owners and admins can see the team report.')).toBeVisible();
+    await expect(page.getByTestId('team_people')).toHaveCount(0);
     await ctx.close();
 });
 
