@@ -2,7 +2,7 @@ from datetime import date
 
 from autotrack import team
 
-from .conftest import ADMIN, h
+from .conftest import ADMIN, ADMIN_SESSION, ENGINEER_SESSION, ORG, h
 
 MEMBERS = [
     {"id": "m-a", "user_id": "u-a", "name": "Asha", "email": "asha@example.com", "role": "employee"},
@@ -131,3 +131,38 @@ def test_team_report_is_for_admins_and_checks_its_input(client, fake_st):
     assert client.get(q + "&format=xlsx", headers=h(token=ADMIN)).status_code == 400
     fake_st.down = True
     assert client.get(q, headers=h(token=ADMIN)).status_code == 502
+
+
+def web(session=ADMIN_SESSION, xsrf: str | None = "same") -> dict:
+    """Headers of a same-origin call from the web app's Reporting page."""
+    cookie, token = session
+    headers = {
+        "Cookie": f"XSRF-TOKEN=abc; laravel_token={cookie}; solidtime_session=xyz",
+        "X-TimePilot-Org": ORG,
+    }
+    if xsrf is not None:
+        headers["X-XSRF-TOKEN"] = token if xsrf == "same" else xsrf
+    return headers
+
+
+def test_the_web_apps_reporting_page_opens_the_team_report_with_its_session(client, fake_st):
+    q = "/v1/admin/team?start=2026-12-01&end=2026-12-07"
+    r = client.get(q, headers=web())
+    assert r.status_code == 200, r.text
+    assert fake_st.session_calls[-1] == ADMIN_SESSION, "forwarded to solidtime exactly as the browser sent it"
+    assert client.get(q + "&format=csv-people", headers=web()).status_code == 200
+
+
+def test_a_session_needs_its_anti_forgery_header_and_an_admin(client, fake_st):
+    q = "/v1/admin/team?start=2026-12-01&end=2026-12-07"
+    assert client.get(q, headers=web(xsrf=None)).status_code == 401, "another site cannot add the header"
+    assert client.get(q, headers=web(xsrf="eyJpdiI6Indyb25nLXRva2VuLWhlcmUi")).status_code == 401
+    assert client.get(q, headers=web(xsrf="not valid, has spaces")).status_code == 401
+    assert client.get(q, headers=web(session=("short", "short"))).status_code == 401
+    assert client.get(q, headers=web(session=ENGINEER_SESSION)).status_code == 403
+
+
+def test_only_the_team_report_accepts_a_session(client):
+    assert client.get("/v1/config", headers=web()).status_code == 401
+    assert client.get("/v1/admin/projects", headers=web()).status_code == 401
+    assert client.put("/v1/activity", headers=web(), json={"blocks": []}).status_code == 401

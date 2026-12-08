@@ -18,8 +18,8 @@ const store = {
     try { sessionStorage.clear(); } catch { /* ignore */ }
   },
 };
-// A link such as /autotrack/admin/#team opens that tab, also after the sign-in round trip.
-const TABS = ["projects", "usage", "team"];
+// A link such as /autotrack/admin/#usage opens that tab, also after the sign-in round trip.
+const TABS = ["projects", "usage"];
 if (TABS.includes(location.hash.slice(1))) store.set("tab", location.hash.slice(1));
 let token = store.get("token");
 let org = store.get("org");
@@ -157,7 +157,6 @@ document.querySelectorAll(".tab").forEach((b) =>
     document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x === b));
     for (const t of TABS) $(`tab-${t}`).hidden = t !== b.dataset.tab;
     if (b.dataset.tab === "usage") loadUsage();
-    if (b.dataset.tab === "team") loadTeam();
   }),
 );
 
@@ -233,108 +232,6 @@ async function loadUsage() {
 }
 $("usage-days").addEventListener("change", loadUsage);
 
-const hm = (secs) => `${Math.floor(secs / 3600)}h ${String(Math.floor((secs % 3600) / 60)).padStart(2, "0")}m`;
-
-// ---------- team: who worked, how long, active and idle ----------
-
-const ymd = (d) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const pct = (p) => (p === null || p === undefined ? "—" : `${p}%`);
-
-/** Fills the date range: today, yesterday, this/last week (Monday first) or this month. */
-function setRange(kind) {
-  const now = new Date();
-  let from = new Date(now);
-  let to = new Date(now);
-  const sinceMonday = (now.getDay() + 6) % 7;
-  if (kind === "yesterday") {
-    from.setDate(now.getDate() - 1);
-    to = new Date(from);
-  } else if (kind === "week") {
-    from.setDate(now.getDate() - sinceMonday);
-  } else if (kind === "last-week") {
-    to.setDate(now.getDate() - sinceMonday - 1);
-    from = new Date(to);
-    from.setDate(to.getDate() - 6);
-  } else if (kind === "month") {
-    from = new Date(now.getFullYear(), now.getMonth(), 1);
-  }
-  $("team-from").value = ymd(from);
-  $("team-to").value = ymd(to);
-}
-
-const teamQuery = () =>
-  `start=${encodeURIComponent($("team-from").value)}&end=${encodeURIComponent($("team-to").value)}`;
-
-async function loadTeam() {
-  $("team-err").textContent = "";
-  if (!$("team-from").value || !$("team-to").value) setRange("week");
-  try {
-    const r = await api(`/v1/admin/team?${teamQuery()}`);
-    $("team-tz").textContent = r.timezone;
-    $("team-people").replaceChildren(
-      ...r.people.map((p) =>
-        el("tr", { class: p.days_worked ? "" : "missing" }, [
-          el("td", { text: p.name || p.member_id, title: p.email || "" }),
-          el("td", { text: String(p.days_worked) }),
-          el("td", { text: hm(p.tracked_secs) }),
-          el("td", { text: p.days_worked ? hm(p.average_secs) : "—" }),
-          el("td", { text: p.measured_secs ? hm(p.active_secs) : "—" }),
-          el("td", { text: p.measured_secs ? hm(p.idle_secs) : "—" }),
-          el("td", { text: pct(p.activity_pct) }),
-          el("td", { text: String(p.days_submitted) }),
-        ]),
-      ),
-    );
-    $("team-days").replaceChildren(
-      ...(r.days.length
-        ? r.days.map((d) =>
-            el("tr", {}, [
-              el("td", { text: d.day }),
-              el("td", { text: d.name || d.member_id, title: d.email || "" }),
-              el("td", { text: hm(d.tracked_secs) }),
-              el("td", { text: d.measured_secs ? hm(d.active_secs) : "—" }),
-              el("td", { text: d.measured_secs ? hm(d.idle_secs) : "—" }),
-              el("td", { text: pct(d.activity_pct) }),
-              el("td", { text: d.submitted_at ? new Date(d.submitted_at).toLocaleString() : "Not yet" }),
-            ]),
-          )
-        : [el("tr", {}, [el("td", { text: "Nobody tracked time in this period.", colSpan: 7 })])]),
-    );
-  } catch (ex) {
-    $("team-err").textContent = ex.message;
-  }
-}
-
-/** The sign-in token travels in a header, so the file is fetched here and handed over. */
-async function downloadTeam(view) {
-  $("team-err").textContent = "";
-  try {
-    const headers = { Authorization: `Bearer ${token}` };
-    if (org) headers["X-TimePilot-Org"] = org;
-    const r = await fetch(`${BASE}/v1/admin/team?${teamQuery()}&format=csv-${view}`, { headers });
-    if (!r.ok) throw new Error(`Download failed (HTTP ${r.status})`);
-    const url = URL.createObjectURL(await r.blob());
-    const a = el("a", { href: url, download: `time-pilot-${view}-${$("team-from").value}-to-${$("team-to").value}.csv` });
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-  } catch (ex) {
-    $("team-err").textContent = ex.message;
-  }
-}
-
-document.querySelectorAll(".chip").forEach((b) =>
-  b.addEventListener("click", () => {
-    setRange(b.dataset.range);
-    loadTeam();
-  }),
-);
-$("team-from").addEventListener("change", loadTeam);
-$("team-to").addEventListener("change", loadTeam);
-$("csv-people").addEventListener("click", () => downloadTeam("people"));
-$("csv-days").addEventListener("click", () => downloadTeam("days"));
 
 async function start() {
   $("signin").hidden = true;

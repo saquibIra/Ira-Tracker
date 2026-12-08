@@ -29,6 +29,11 @@ MEMBERS = {
     ADMIN: {"id": "member-admin", "role": "admin"},
 }
 
+# Web app sessions (API cookie, anti-forgery header) -> the token of the same person.
+ADMIN_SESSION = ("eyJpdiI6ImFkbWluLXNlc3Npb24i%3D%3D", "eyJpdiI6InhzcmYtYWRtaW4tb2si%3D%3D")
+ENGINEER_SESSION = ("eyJpdiI6ImVuZ2luZWVyLXNlc3Npb24i", "eyJpdiI6InhzcmYtZW5naW5lZXItb2si")
+SESSIONS = {ADMIN_SESSION: ADMIN, ENGINEER_SESSION: ENGINEER}
+
 
 class FakeSolidtime:
     def __init__(self):
@@ -40,6 +45,7 @@ class FakeSolidtime:
         # user id -> day -> tracked seconds, answered by the time-entries aggregate report
         self.tracked: dict[str, dict[str, int]] = {}
         self.aggregate_params: list[dict] = []
+        self.session_calls: list[tuple[str, str | None]] = []
 
     def handler(self, request: httpx2.Request) -> httpx2.Response:
         self.calls.append(request.url.path)
@@ -56,6 +62,13 @@ class FakeSolidtime:
                 )
             return httpx2.Response(400, json={"error": "invalid_grant"})
         token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        cookies = request.headers.get("cookie", "")
+        if not token and "laravel_token=" in cookies:
+            # Like Passport: the API cookie counts only with its matching anti-forgery header.
+            cookie = cookies.split("laravel_token=", 1)[1].split(";")[0]
+            xsrf = request.headers.get("x-xsrf-token")
+            self.session_calls.append((cookie, xsrf))
+            token = SESSIONS.get((cookie, xsrf), "")
         member = MEMBERS.get(token)
         if member is None:
             return httpx2.Response(401, json={"message": "Unauthenticated."})

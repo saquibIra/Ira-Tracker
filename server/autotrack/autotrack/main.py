@@ -24,13 +24,16 @@ from . import logs, team
 from .access import Auth, Caller, Catalogs, NotMember, RateLimiter
 from .classify import AiAccountError, AiUnavailable, Catalog, Classifier, Project, make_backend
 from .config import Settings
-from .solidtime import Solidtime, SolidtimeError, Unauthorized, Unavailable
+from .solidtime import Solidtime, SolidtimeError, Unauthorized, Unavailable, session_credential
 from .store import Store
 
 log = logging.getLogger("autotrack")
 
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# Laravel's encrypted cookie values (base64, possibly URL-encoded): nothing that could
+# break out of the forwarded header.
+SESSION_VALUE_RE = re.compile(r"[A-Za-z0-9%=+/_.\-]{16,8192}")
 REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._-]{8,64}")
 STATIC = Path(__file__).parent / "static"
 # Multipart framing around the image and two short text fields.
@@ -177,13 +180,29 @@ def create_app(
             response.headers["X-Frame-Options"] = "DENY"
         return response
 
-    async def caller(request: Request) -> Caller:
+    def session_cookie(request: Request) -> str:
+        """The web app's API cookie exactly as the browser sent it."""
+        for part in request.headers.get("cookie", "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == "laravel_token":
+                return value
+        return ""
+
+    async def resolve_caller(request: Request, allow_session: bool) -> Caller:
         header = request.headers.get("authorization", "")
-        if not header.lower().startswith("bearer "):
+        if header.lower().startswith("bearer "):
+            token = header[7:].strip()
+            if not token or len(token) > 4096:
+                raise HTTPException(401, "Invalid token")
+        elif allow_session:
+            # Same-origin call from the web app (Reporting → Team): its session cookie and the
+            # anti-forgery header, which other sites cannot send. solidtime checks both.
+            cookie, xsrf = session_cookie(request), request.headers.get("x-xsrf-token", "")
+            if not (SESSION_VALUE_RE.fullmatch(cookie) and SESSION_VALUE_RE.fullmatch(xsrf)):
+                raise HTTPException(401, "Missing token")
+            token = session_credential(cookie, xsrf)
+        else:
             raise HTTPException(401, "Missing token")
-        token = header[7:].strip()
-        if not token or len(token) > 4096:
-            raise HTTPException(401, "Invalid token")
         org = request.headers.get("x-timepilot-org", "")
         if not UUID_RE.fullmatch(org):
             raise HTTPException(400, "Missing or invalid X-TimePilot-Org header")
@@ -204,11 +223,21 @@ def create_app(
         request.state.member = c.member_id
         return c
 
-    async def admin(c: Caller = Depends(caller)) -> Caller:
+    async def caller(request: Request) -> Caller:
+        return await resolve_caller(request, allow_session=False)
+
+    def require_admin(c: Caller) -> Caller:
         if c.role not in settings.admin_roles:
             log.warning("admin endpoint refused", extra={"member": c.member_id, "role": c.role})
             raise HTTPException(403, "Admins only")
         return c
+
+    async def admin(c: Caller = Depends(caller)) -> Caller:
+        return require_admin(c)
+
+    async def web_admin(request: Request) -> Caller:
+        """An admin, signed in with a token or (from the web app's Reporting page) a session."""
+        return require_admin(await resolve_caller(request, allow_session=True))
 
     async def visible_projects(c: Caller, fresh: bool = False) -> list[Project]:
         try:
@@ -527,7 +556,7 @@ def create_app(
         return {"day": day, "members": rows}
 
     @app.get("/v1/admin/team")
-    async def admin_team(start: str, end: str, format: str = "json", c: Caller = Depends(admin)):
+    async def admin_team(start: str, end: str, format: str = "json", c: Caller = Depends(web_admin)):
         """Per person and per day: hours tracked, active and idle (see team.py). format: json,
         csv-people or csv-days (Excel-friendly download)."""
         if not (DAY_RE.fullmatch(start) and DAY_RE.fullmatch(end)):

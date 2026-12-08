@@ -23,6 +23,26 @@ class Unavailable(SolidtimeError):
 
 MAX_PAGES = 20
 
+# A signed-in web app session used like a token (the Reporting page of the web app calls
+# the team report with it). solidtime checks it as for its own pages: the API cookie and
+# the anti-forgery header must belong together.
+SESSION = "session:"
+
+
+def session_credential(cookie: str, xsrf: str) -> str:
+    return f"{SESSION}{cookie}\n{xsrf}"
+
+
+def _auth_headers(token: str) -> dict[str, str]:
+    if token.startswith(SESSION):
+        cookie, _, xsrf = token[len(SESSION) :].partition("\n")
+        return {
+            "Cookie": f"laravel_token={cookie}",
+            "X-XSRF-TOKEN": xsrf,
+            "X-Requested-With": "XMLHttpRequest",
+        }
+    return {"Authorization": f"Bearer {token}"}
+
 
 class Solidtime:
     def __init__(self, base_url: str, transport: httpx2.AsyncBaseTransport | None = None):
@@ -64,7 +84,7 @@ class Solidtime:
             r = await self._http.get(
                 url,
                 params=params,
-                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                headers={**_auth_headers(token), "Accept": "application/json"},
             )
         except httpx2.HTTPError as e:
             raise Unavailable(type(e).__name__) from e
