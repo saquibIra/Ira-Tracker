@@ -250,6 +250,25 @@ class Store:
             ).fetchall()
         return {m: {"observed_secs": o, "active_secs": a, "blocks": n} for m, o, a, n in rows}
 
+    def activity_between(self, org_id: str, first: str, last: str) -> dict[tuple[str, str], tuple[int, int]]:
+        """(member, day) -> (seconds observed, seconds with keyboard or mouse use)."""
+        with self._lock:
+            rows = self._db.execute(
+                """SELECT member_id, day, SUM(observed_secs), SUM(active_secs) FROM activity
+                   WHERE org_id=? AND day BETWEEN ? AND ? GROUP BY member_id, day""",
+                (org_id, first, last),
+            ).fetchall()
+        return {(m, d): (o, a) for m, d, o, a in rows}
+
+    def submissions_between(self, org_id: str, first: str, last: str) -> dict[tuple[str, str], str]:
+        with self._lock:
+            rows = self._db.execute(
+                """SELECT member_id, day, submitted_at FROM day_submission
+                   WHERE org_id=? AND day BETWEEN ? AND ?""",
+                (org_id, first, last),
+            ).fetchall()
+        return {(m, d): s for m, d, s in rows}
+
     def submissions(self, org_id: str, day: str) -> list[dict]:
         with self._lock:
             rows = self._db.execute(

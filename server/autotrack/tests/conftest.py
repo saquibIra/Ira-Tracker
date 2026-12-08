@@ -36,6 +36,10 @@ class FakeSolidtime:
         self.down = False
         self.extra_projects: list[dict] = []
         self.token_requests: list[dict] = []
+        self.timezone = "Asia/Kolkata"
+        # user id -> day -> tracked seconds, answered by the time-entries aggregate report
+        self.tracked: dict[str, dict[str, int]] = {}
+        self.aggregate_params: list[dict] = []
 
     def handler(self, request: httpx2.Request) -> httpx2.Response:
         self.calls.append(request.url.path)
@@ -93,11 +97,52 @@ class FakeSolidtime:
                 200,
                 json={
                     "data": [
-                        {"id": "member-eng", "name": "Engineer One", "role": "employee"},
-                        {"id": "member-admin", "name": "Admin", "role": "admin"},
+                        {
+                            "id": "member-eng",
+                            "user_id": "user-eng",
+                            "name": "Engineer One",
+                            "email": "eng@example.com",
+                            "role": "employee",
+                        },
+                        {
+                            "id": "member-admin",
+                            "user_id": "user-admin",
+                            "name": "Admin",
+                            "email": "admin@example.com",
+                            "role": "admin",
+                        },
+                        {
+                            "id": "member-idle",
+                            "user_id": "user-idle",
+                            "name": "=Quiet Person",
+                            "email": "quiet@example.com",
+                            "role": "employee",
+                        },
+                        {
+                            "id": "member-ph",
+                            "user_id": "user-ph",
+                            "name": "Old import",
+                            "role": "placeholder",
+                        },
                     ]
                 },
             )
+        if path == "/api/v1/users/me":
+            return httpx2.Response(200, json={"data": {"id": "user-admin", "timezone": self.timezone}})
+        if path == f"/api/v1/organizations/{ORG}/time-entries/aggregate":
+            if member["role"] not in ("owner", "admin"):
+                return httpx2.Response(403, json={"message": "Forbidden"})
+            self.aggregate_params.append(dict(request.url.params))
+            users = [
+                {
+                    "key": user,
+                    "seconds": sum(days.values()),
+                    "grouped_type": "day",
+                    "grouped_data": [{"key": d, "seconds": s} for d, s in days.items()],
+                }
+                for user, days in self.tracked.items()
+            ]
+            return httpx2.Response(200, json={"data": {"grouped_type": "user", "grouped_data": users}})
         return httpx2.Response(404)
 
 

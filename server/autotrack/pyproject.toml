@@ -8,6 +8,7 @@ dependencies = [
     "google-genai>=3.6.1",
     "httpx2>=2.16.2",
     "python-multipart>=0.0.34",
+    "tzdata>=2026.1",
     "uvicorn>=0.54.0",
 ]
 

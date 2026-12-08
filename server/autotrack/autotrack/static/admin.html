@@ -32,7 +32,7 @@
       <nav>
         <button data-tab="projects" class="tab active">Project hints</button>
         <button data-tab="usage" class="tab">AI usage</button>
-        <button data-tab="days" class="tab">Days &amp; activity</button>
+        <button data-tab="team" class="tab">Team</button>
       </nav>
 
       <div id="tab-projects" class="card">
@@ -64,14 +64,37 @@
         <p id="usage-error" class="error"></p>
       </div>
 
-      <div id="tab-days" class="card" hidden>
-        <h2>Days &amp; activity</h2>
-        <p class="muted">Activity: the share of the time the desktop app tracked with keyboard or mouse use. Which keys, what was typed and where the mouse was are never recorded.</p>
-        <label>Day <input id="day" type="date" /></label>
-        <table>
-          <thead><tr><th>Engineer</th><th>Submitted</th><th>Tracked</th><th>Entries</th><th>Activity</th></tr></thead>
-          <tbody id="days"></tbody>
-        </table>
+      <div id="tab-team" class="card" hidden>
+        <h2>Team</h2>
+        <p class="muted">Who worked which day and for how long. Hours come from the timesheets; active and idle time are measured by the desktop app (0.3.5 or later) as time with and without keyboard or mouse use, never what was typed. Days are in your time zone (<span id="team-tz">…</span>).</p>
+        <div class="range">
+          <label>From <input id="team-from" type="date" /></label>
+          <label>To <input id="team-to" type="date" /></label>
+          <span class="quick">
+            <button type="button" class="chip" data-range="today">Today</button>
+            <button type="button" class="chip" data-range="yesterday">Yesterday</button>
+            <button type="button" class="chip" data-range="week">This week</button>
+            <button type="button" class="chip" data-range="last-week">Last week</button>
+            <button type="button" class="chip" data-range="month">This month</button>
+          </span>
+        </div>
+        <h3>Per person</h3>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Person</th><th>Days worked</th><th>Tracked</th><th>Avg per day</th><th>Active</th><th>Idle</th><th>Activity</th><th>Days submitted</th></tr></thead>
+            <tbody id="team-people"></tbody>
+          </table>
+        </div>
+        <button type="button" id="csv-people">Download per person (CSV)</button>
+        <h3>Per day</h3>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Date</th><th>Person</th><th>Tracked</th><th>Active</th><th>Idle</th><th>Activity</th><th>Submitted</th></tr></thead>
+            <tbody id="team-days"></tbody>
+          </table>
+        </div>
+        <button type="button" id="csv-days">Download per day (CSV)</button>
+        <p id="team-err" class="error"></p>
       </div>
       <p id="err" class="error"></p>
     </section>

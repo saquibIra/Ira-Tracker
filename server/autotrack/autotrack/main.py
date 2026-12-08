@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.datastructures import UploadFile
 
-from . import logs
+from . import logs, team
 from .access import Auth, Caller, Catalogs, NotMember, RateLimiter
 from .classify import AiAccountError, AiUnavailable, Catalog, Classifier, Project, make_backend
 from .config import Settings
@@ -525,6 +525,47 @@ def create_app(
         ]
         rows += [{"member_id": k, "name": "", "submitted": None, "activity": v} for k, v in activity.items()]
         return {"day": day, "members": rows}
+
+    @app.get("/v1/admin/team")
+    async def admin_team(start: str, end: str, format: str = "json", c: Caller = Depends(admin)):
+        """Per person and per day: hours tracked, active and idle (see team.py). format: json,
+        csv-people or csv-days (Excel-friendly download)."""
+        if not (DAY_RE.fullmatch(start) and DAY_RE.fullmatch(end)):
+            raise HTTPException(400, "Days must be YYYY-MM-DD")
+        try:
+            first, last = date.fromisoformat(start), date.fromisoformat(end)
+        except ValueError:
+            raise HTTPException(400, "Invalid day") from None
+        if last < first or (last - first).days >= team.MAX_DAYS:
+            raise HTTPException(400, f"Choose up to {team.MAX_DAYS} days")
+        if format not in ("json", "csv-people", "csv-days"):
+            raise HTTPException(400, "Unknown format")
+        try:
+            me = await solidtime.me(c.token)
+            utc_start, utc_end, tz = team.utc_bounds(first, last, me.get("timezone"))
+            members = await solidtime.members(c.token, c.org_id)
+            tracked = await solidtime.tracked_by_user_and_day(c.token, c.org_id, utc_start, utc_end)
+        except SolidtimeError as e:
+            log.warning("could not load the team report from solidtime", extra={"error": str(e)})
+            raise HTTPException(502, "Could not load the timesheets from the web app") from None
+        report = team.build(
+            members,
+            tracked,
+            store.activity_between(c.org_id, start, end),
+            store.submissions_between(c.org_id, start, end),
+            team.day_range(first, last),
+        )
+        if format == "json":
+            return {"start": start, "end": end, "timezone": tz, **report}
+        view = "people" if format == "csv-people" else "days"
+        return Response(
+            team.to_csv(report, view),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="time-pilot-{view}-{start}-to-{end}.csv"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app.exception_handler(json.JSONDecodeError)
     async def bad_json(_: Request, __: json.JSONDecodeError):

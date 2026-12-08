@@ -85,3 +85,11 @@ td:last-child { white-space: nowrap; }
 td:last-child .muted { margin-left: 8px; }
 tr.missing td { color: var(--error); }
 code { font-size: 13px; }
+
+/* team */
+h3 { font-size: 14px; margin: 18px 0 6px; }
+.range { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.range label { margin: 0; }
+.quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { background: transparent; color: var(--text); border-color: var(--line); padding: 6px 10px; }
+.scroll { overflow-x: auto; margin-bottom: 10px; }

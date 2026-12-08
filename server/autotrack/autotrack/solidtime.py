@@ -109,3 +109,27 @@ class Solidtime:
 
     async def members(self, token: str, org: str) -> list[dict]:
         return await self._list(token, f"/organizations/{org}/members")
+
+    async def me(self, token: str) -> dict:
+        return (await self._get(token, f"{self._api}/users/me")).get("data") or {}
+
+    async def tracked_by_user_and_day(
+        self, token: str, org: str, start: str, end: str
+    ) -> dict[str, dict[str, int]]:
+        """Tracked seconds per user id and day, from solidtime's own report (days in the
+        caller's solidtime time zone). Needs the caller to see everyone's time (admins)."""
+        body = await self._get(
+            token,
+            f"{self._api}/organizations/{org}/time-entries/aggregate",
+            {"group": "user", "sub_group": "day", "start": start, "end": end},
+        )
+        out: dict[str, dict[str, int]] = {}
+        for user in (body.get("data") or {}).get("grouped_data") or []:
+            if not user.get("key"):
+                continue
+            days = out.setdefault(str(user["key"]), {})
+            for d in user.get("grouped_data") or []:
+                if d.get("key"):
+                    day = str(d["key"])[:10]
+                    days[day] = days.get(day, 0) + int(d.get("seconds") or 0)
+        return out
