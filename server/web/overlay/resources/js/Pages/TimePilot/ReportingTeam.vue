@@ -37,6 +37,10 @@ interface Totals {
     active_secs: number;
     idle_secs: number;
     activity_pct: number | null;
+    // Share of the tracked time the desktop app measured; null without tracked time.
+    coverage_pct: number | null;
+    // Whether the activity % covers enough of the tracked time to be fair.
+    enough_data: boolean;
 }
 interface PersonRow extends Totals {
     member_id: string;
@@ -45,6 +49,7 @@ interface PersonRow extends Totals {
     days_worked: number;
     average_secs: number;
     days_submitted: number;
+    long_entries: number;
 }
 interface DayRow extends Totals {
     day: string;
@@ -52,6 +57,13 @@ interface DayRow extends Totals {
     name: string;
     email: string;
     submitted_at: string | null;
+    worked: boolean;
+    long_entry: boolean;
+}
+interface Rules {
+    min_worked_secs: number;
+    long_entry_secs: number;
+    low_coverage_pct: number;
 }
 interface TeamReport {
     start: string;
@@ -59,6 +71,7 @@ interface TeamReport {
     timezone: string;
     people: PersonRow[];
     days: DayRow[];
+    rules: Rules;
 }
 
 const REPORT_URL = '/autotrack/v1/admin/team';
@@ -104,9 +117,17 @@ const errorText = computed(() => {
     return typeof detail === 'string' ? detail : 'The team report could not be loaded.';
 });
 
+// A missing measurement reads "No data" everywhere (as in the CSV): zero and missing differ.
+const NO_DATA = 'No data';
 const duration = (secs: number) => formatHumanReadableDuration(secs);
-const measured = (row: Totals, secs: number) => (row.measured_secs > 0 ? duration(secs) : '—');
-const percent = (p: number | null) => (p === null ? '—' : `${p}%`);
+const measured = (row: Totals, secs: number) => (row.measured_secs > 0 ? duration(secs) : NO_DATA);
+const activity = (row: Totals) => {
+    if (row.activity_pct === null) return NO_DATA;
+    return row.enough_data ? `${row.activity_pct}%` : 'Not enough data';
+};
+const coverage = (row: Totals) => (row.coverage_pct === null ? NO_DATA : `${row.coverage_pct}%`);
+const hours = (secs: number) => `${Math.round(secs / 3600)} h`;
+const rules = computed(() => data.value?.rules);
 
 const downloading = ref<'' | 'people' | 'days'>('');
 const downloadError = ref('');
@@ -137,8 +158,10 @@ async function download(view: 'people' | 'days') {
 
 <template>
     <AppLayout title="Reporting" data-testid="reporting_team_view" class="overflow-hidden">
+        <!-- A minimum height, not a fixed one: on a phone the CSV buttons wrap onto a second
+             line, which a fixed height pushed over the tabs below. -->
         <MainContainer
-            class="h-14 sm:h-16 border-b border-default-background-separator flex flex-wrap gap-y-3 justify-between items-center">
+            class="min-h-14 sm:h-16 py-2 sm:py-0 border-b border-default-background-separator flex flex-wrap gap-2 sm:gap-y-3 justify-between items-center">
             <div class="flex items-center space-x-3 sm:space-x-6">
                 <PageTitle :icon="ChartBarIcon" title="Reporting"></PageTitle>
                 <ReportingTabNavbar active="team" class="hidden sm:flex"></ReportingTabNavbar>
@@ -172,7 +195,16 @@ async function download(view: 'people' | 'days') {
                 Hours come from the timesheets. Active and idle time are measured by the Time
                 Pilot desktop app (version 0.3.5 or later) as time with and without keyboard or
                 mouse use, never what was typed.
-                <span v-if="data">Days are in your time zone ({{ data.timezone }}).</span>
+                <span v-if="data">
+                    Days are in your time zone ({{ data.timezone }}); time that runs past midnight
+                    counts on the day it was worked.
+                </span>
+                <span v-if="rules" data-testid="team_rules">
+                    A day counts as worked from {{ Math.round(rules.min_worked_secs / 60) }} minutes
+                    of tracked time. Entries over {{ hours(rules.long_entry_secs) }} are flagged
+                    for checking. Coverage is the share of tracked time the app measured; below
+                    {{ rules.low_coverage_pct }}% the activity reads “Not enough data”.
+                </span>
             </p>
             <DateRangePicker v-model:start="startDate" v-model:end="endDate" />
         </MainContainer>
@@ -199,6 +231,7 @@ async function download(view: 'people' | 'days') {
                                 <TableHead class="text-right">Active</TableHead>
                                 <TableHead class="text-right">Idle</TableHead>
                                 <TableHead class="text-right">Activity</TableHead>
+                                <TableHead class="text-right">Coverage</TableHead>
                                 <TableHead class="text-right">Days submitted</TableHead>
                             </TableRow>
                         </TableHeader>
@@ -212,13 +245,24 @@ async function download(view: 'people' | 'days') {
                                     <div class="text-xs text-text-tertiary">{{ p.email }}</div>
                                 </TableCell>
                                 <TableCell class="text-right">{{ p.days_worked }}</TableCell>
-                                <TableCell class="text-right">{{ duration(p.tracked_secs) }}</TableCell>
                                 <TableCell class="text-right">
-                                    {{ p.days_worked ? duration(p.average_secs) : '—' }}
+                                    {{ duration(p.tracked_secs) }}
+                                    <div
+                                        v-if="p.long_entries"
+                                        class="text-xs text-amber-600"
+                                        data-testid="team_long_entries">
+                                        {{ p.long_entries }}
+                                        {{ p.long_entries === 1 ? 'entry' : 'entries' }} over
+                                        {{ hours(data.rules.long_entry_secs) }}: check
+                                    </div>
+                                </TableCell>
+                                <TableCell class="text-right">
+                                    {{ p.days_worked ? duration(p.average_secs) : NO_DATA }}
                                 </TableCell>
                                 <TableCell class="text-right">{{ measured(p, p.active_secs) }}</TableCell>
                                 <TableCell class="text-right">{{ measured(p, p.idle_secs) }}</TableCell>
-                                <TableCell class="text-right">{{ percent(p.activity_pct) }}</TableCell>
+                                <TableCell class="text-right">{{ activity(p) }}</TableCell>
+                                <TableCell class="text-right">{{ coverage(p) }}</TableCell>
                                 <TableCell class="text-right">{{ p.days_submitted }}</TableCell>
                             </TableRow>
                         </TableBody>
@@ -236,23 +280,39 @@ async function download(view: 'people' | 'days') {
                                 <TableHead class="text-right">Active</TableHead>
                                 <TableHead class="text-right">Idle</TableHead>
                                 <TableHead class="text-right">Activity</TableHead>
+                                <TableHead class="text-right">Coverage</TableHead>
                                 <TableHead class="text-right">Submitted</TableHead>
                             </TableRow>
                         </TableHeader>
                         <TableBody>
-                            <TableRow v-for="d in data.days" :key="`${d.day}-${d.member_id}`">
+                            <TableRow
+                                v-for="d in data.days"
+                                :key="`${d.day}-${d.member_id}`"
+                                :class="d.worked ? '' : 'text-text-tertiary'">
                                 <TableCell>{{ d.day }}</TableCell>
                                 <TableCell>{{ d.name || d.member_id }}</TableCell>
-                                <TableCell class="text-right">{{ duration(d.tracked_secs) }}</TableCell>
+                                <TableCell class="text-right">
+                                    {{ duration(d.tracked_secs) }}
+                                    <div
+                                        v-if="d.long_entry"
+                                        class="text-xs text-amber-600"
+                                        data-testid="team_long_entry">
+                                        Entry over {{ hours(data.rules.long_entry_secs) }}: check
+                                    </div>
+                                    <div v-else-if="!d.worked && d.tracked_secs > 0" class="text-xs">
+                                        Not counted as a worked day
+                                    </div>
+                                </TableCell>
                                 <TableCell class="text-right">{{ measured(d, d.active_secs) }}</TableCell>
                                 <TableCell class="text-right">{{ measured(d, d.idle_secs) }}</TableCell>
-                                <TableCell class="text-right">{{ percent(d.activity_pct) }}</TableCell>
+                                <TableCell class="text-right">{{ activity(d) }}</TableCell>
+                                <TableCell class="text-right">{{ coverage(d) }}</TableCell>
                                 <TableCell class="text-right">
                                     {{ d.submitted_at ? new Date(d.submitted_at).toLocaleString() : 'Not yet' }}
                                 </TableCell>
                             </TableRow>
                             <TableRow v-if="data.days.length === 0">
-                                <TableCell colspan="7" class="text-text-tertiary">
+                                <TableCell colspan="8" class="text-text-tertiary">
                                     Nobody tracked time in this period.
                                 </TableCell>
                             </TableRow>

@@ -404,6 +404,107 @@ const mailEnabled =
             "import TextInput from '@/packages/ui/src/Input/TextInput.vue';\n\nconst mailEnabled =\n    (usePage().props as { timepilot?: { mail?: boolean } }).timepilot?.mail === true;\n",
         why: 'sign-in page: email switch',
     },
+
+    // ---- dashboard Team Activity: everyone, with today's hours, at every width ----------
+    // (HR testing list, 22 Dec 2026.) solidtime shows the 4 most recently active people and
+    // hides the card between the lg and xl breakpoints. See app/Service/TimePilotTeamActivity.php.
+    {
+        file: 'app/Http/Controllers/Api/V1/ChartController.php',
+        find: '$latestTeamActivity = $dashboardService->latestTeamActivity($organization);',
+        replace:
+            '$latestTeamActivity = app(\\App\\Service\\TimePilotTeamActivity::class)->forOrganization($organization, $this->user());',
+        why: 'team activity: everyone, with today\'s hours',
+    },
+    {
+        file: 'resources/js/packages/api/src/openapi.json.client.ts',
+        find: `time_entry_id: z.string(),
+                    task_id: z.union([z.string(), z.null()]),
+                    status: z.boolean(),
+`,
+        replace: `time_entry_id: z.union([z.string(), z.null()]),
+                    task_id: z.union([z.string(), z.null()]),
+                    status: z.boolean(),
+                    today_seconds: z.number().optional(),
+`,
+        why: 'team activity: response fields',
+    },
+    {
+        file: 'resources/js/Pages/Dashboard.vue',
+        find: '<TeamActivityCard v-if="canViewMembers()" class="flex lg:hidden xl:flex">',
+        replace: '<TeamActivityCard v-if="canViewMembers()" class="flex lg:col-span-3 xl:col-span-1">',
+        why: 'team activity: visible at every width',
+    },
+    {
+        file: 'resources/js/Components/Dashboard/TeamActivityCard.vue',
+        find: '<div v-else-if="latestTeamActivity">',
+        replace: '<div v-else-if="latestTeamActivity" class="max-h-80 overflow-y-auto" data-testid="team_activity">',
+        why: 'team activity: scroll a long list',
+    },
+    {
+        file: 'resources/js/Components/Dashboard/TeamActivityCard.vue',
+        find: ':key="activity.time_entry_id"',
+        replace: ':key="activity.member_id"',
+        why: 'team activity: one row per person',
+    },
+    {
+        file: 'resources/js/Components/Dashboard/TeamActivityCard.vue',
+        find: ':working="activity.status"></TeamActivityCardEntry>',
+        replace: ':working="activity.status"\n                :today-seconds="activity.today_seconds"></TeamActivityCardEntry>',
+        why: 'team activity: today\'s hours',
+    },
+    {
+        file: 'resources/js/Components/Dashboard/TeamActivityCardEntry.vue',
+        find: `<script lang="ts" setup>
+defineProps<{
+    name: string;
+    description: string | null;
+    working?: boolean;
+}>();
+</script>
+`,
+        replace: `<script lang="ts" setup>
+import { formatHumanReadableDuration } from '@/packages/ui/src/utils/time';
+
+defineProps<{
+    name: string;
+    description: string | null;
+    working?: boolean;
+    todaySeconds?: number;
+}>();
+</script>
+`,
+        why: 'team activity entry: props',
+    },
+    {
+        // A long name or description is cut with an ellipsis: the full text shows on hover.
+        file: 'resources/js/Components/Dashboard/TeamActivityCardEntry.vue',
+        find: `                    class="text-sm font-medium min-w-0 overflow-ellipsis overflow-hidden flex-1 text-text-primary">
+                    {{ name }}
+`,
+        replace: `                    class="text-sm font-medium min-w-0 overflow-ellipsis overflow-hidden flex-1 text-text-primary"
+                    :title="name">
+                    {{ name }}
+`,
+        why: 'team activity entry: full name on hover',
+    },
+    {
+        file: 'resources/js/Components/Dashboard/TeamActivityCardEntry.vue',
+        find: `            <div
+                class="text-text-secondary text-sm text-ellipsis whitespace-nowrap max-w-full overflow-hidden">
+                {{ description }}
+            </div>
+`,
+        replace: `            <div
+                class="text-text-secondary text-sm text-ellipsis whitespace-nowrap max-w-full overflow-hidden"
+                :title="description ?? ''">
+                {{ description }}
+            </div>
+            <div v-if="todaySeconds !== undefined" class="text-text-tertiary text-xs pt-0.5">
+                Today: {{ todaySeconds > 0 ? formatHumanReadableDuration(todaySeconds) : 'no time yet' }}
+            </div>
+`,
+        why: 'team activity entry: today\'s hours',
+    },
 ];
 
 let failed = 0;
