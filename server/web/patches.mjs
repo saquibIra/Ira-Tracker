@@ -505,6 +505,81 @@ defineProps<{
 `,
         why: 'team activity entry: today\'s hours',
     },
+    // ---- timers only in the desktop app (project owner, 24 Dec 2026) --------------------
+    // Time is tracked automatically by the desktop app. The timer bar is replaced by a
+    // read-only card (overlay Components/TimeTracker.vue); the play/stop buttons elsewhere
+    // and the "start/stop/continue" commands are hidden; the server refuses a running timer
+    // created from the website (app/Service/TimePilotTimers.php).
+    {
+        file: 'app/Http/Controllers/Api/V1/TimeEntryController.php',
+        find: `        // A user can only have one running time entry, across all organizations
+`,
+        replace: `        // Time Pilot: timers run only in the desktop app.
+        \\App\\Service\\TimePilotTimers::assertMayStart($request);
+
+        // A user can only have one running time entry, across all organizations
+`,
+        why: 'timers: the website cannot start one',
+    },
+    {
+        file: 'resources/js/packages/ui/src/TimeTrackerStartStop.vue',
+        find: `    <button
+        data-testid="timer_button"
+`,
+        replace: `    <button
+        v-if="false"
+        data-testid="timer_button"
+`,
+        why: 'timers: no play/stop buttons on the website',
+    },
+    {
+        file: 'resources/js/packages/ui/src/TimeEntry/TimeEntryRow.vue',
+        find: '<ContextMenuItem v-if="canRecreate" class="space-x-3" @select="onStartStopClick()">',
+        replace: '<ContextMenuItem v-if="false && canRecreate" class="space-x-3" @select="onStartStopClick()">',
+        why: 'timers: no "Continue" on a time entry',
+    },
+    {
+        file: 'resources/js/packages/ui/src/TimeEntry/TimeEntryAggregateRow.vue',
+        find: `            <ContextMenuItem
+                v-if="canRecreate"
+                class="space-x-3"
+                @select="onStartStopClick(timeEntry.timeEntries[0]!)">`,
+        replace: `            <ContextMenuItem
+                v-if="false && canRecreate"
+                class="space-x-3"
+                @select="onStartStopClick(timeEntry.timeEntries[0]!)">`,
+        why: 'timers: no "Continue" on a grouped entry',
+    },
+    {
+        file: 'resources/js/packages/ui/src/TimeEntry/TimeEntryAggregateRow.vue',
+        find: '<ContextMenuSeparator v-if="canRecreate" />',
+        replace: '<ContextMenuSeparator v-if="false && canRecreate" />',
+        why: 'timers: no separator above Delete',
+    },
+    {
+        file: 'resources/js/utils/commandPaletteCommands.ts',
+        find: `            action: timerActions.startTimer,
+            condition: () => !conditions.isActive(),`,
+        replace: `            action: timerActions.startTimer,
+            condition: () => false && !conditions.isActive(),`,
+        why: 'timers: no "Start Timer" command',
+    },
+    {
+        file: 'resources/js/utils/commandPaletteCommands.ts',
+        find: `            action: timerActions.stopTimer,
+            condition: conditions.isActive,`,
+        replace: `            action: timerActions.stopTimer,
+            condition: () => false && conditions.isActive(),`,
+        why: 'timers: no "Stop Timer" command',
+    },
+    {
+        file: 'resources/js/utils/commandPaletteCommands.ts',
+        find: `            action: timerActions.continueLastEntry,
+            condition: () => !conditions.isActive() && conditions.hasTimeEntries(),`,
+        replace: `            action: timerActions.continueLastEntry,
+            condition: () => false && !conditions.isActive() && conditions.hasTimeEntries(),`,
+        why: 'timers: no "Continue Last Time Entry" command',
+    },
 ];
 
 let failed = 0;

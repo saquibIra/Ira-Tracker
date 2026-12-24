@@ -33,4 +33,10 @@ return [
      * offline) is ended at the app's last report. The app reports every 5 minutes.
      */
     'stale_timer_minutes' => (int) env('TIMEPILOT_STALE_TIMER_MINUTES', 20),
+
+    /*
+     * Timers run only in the desktop app (it starts and stops them by itself): the website
+     * cannot start one. Finished entries can still be added and edited there.
+     */
+    'desktop_only_timers' => filter_var(env('TIMEPILOT_DESKTOP_ONLY_TIMERS', true), FILTER_VALIDATE_BOOL),
 ];

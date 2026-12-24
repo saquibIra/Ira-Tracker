@@ -41,6 +41,8 @@ interface Totals {
     coverage_pct: number | null;
     // Whether the activity % covers enough of the tracked time to be fair.
     enough_data: boolean;
+    // Untracked time between the day's first and last tracked minute (older services: none).
+    away_secs?: number;
 }
 interface PersonRow extends Totals {
     member_id: string;
@@ -127,6 +129,10 @@ const activity = (row: Totals) => {
 };
 const coverage = (row: Totals) => (row.coverage_pct === null ? NO_DATA : `${row.coverage_pct}%`);
 const hours = (secs: number) => `${Math.round(secs / 3600)} h`;
+const away = (row: Totals) => duration(row.away_secs ?? 0);
+const LONG_ENTRY_HINT =
+    'Most likely a timer left running in a desktop app older than 0.3.5, or one started on the ' +
+    'website. Confirm the real hours with the person, then correct the entry under Time.';
 const rules = computed(() => data.value?.rules);
 
 const downloading = ref<'' | 'people' | 'days'>('');
@@ -192,9 +198,11 @@ async function download(view: 'people' | 'days') {
         <MainContainer
             class="py-2.5 border-b border-default-background-separator flex flex-wrap items-center justify-between gap-3">
             <p class="text-xs text-text-tertiary max-w-3xl">
-                Hours come from the timesheets. Active and idle time are measured by the Time
-                Pilot desktop app (version 0.3.5 or later) as time with and without keyboard or
-                mouse use, never what was typed.
+                Hours come from the timesheets, which the Time Pilot desktop app fills in by
+                itself. Active and idle time are measured by the app (version 0.3.5 or later) as
+                time with and without keyboard or mouse use, never what was typed. Away is the
+                untracked time between a person's first and last tracked minute of the day
+                (breaks, time away from the computer).
                 <span v-if="data">
                     Days are in your time zone ({{ data.timezone }}); time that runs past midnight
                     counts on the day it was worked.
@@ -230,6 +238,7 @@ async function download(view: 'people' | 'days') {
                                 <TableHead class="text-right">Avg per day</TableHead>
                                 <TableHead class="text-right">Active</TableHead>
                                 <TableHead class="text-right">Idle</TableHead>
+                                <TableHead class="text-right">Away</TableHead>
                                 <TableHead class="text-right">Activity</TableHead>
                                 <TableHead class="text-right">Coverage</TableHead>
                                 <TableHead class="text-right">Days submitted</TableHead>
@@ -250,6 +259,7 @@ async function download(view: 'people' | 'days') {
                                     <div
                                         v-if="p.long_entries"
                                         class="text-xs text-amber-600"
+                                        :title="LONG_ENTRY_HINT"
                                         data-testid="team_long_entries">
                                         {{ p.long_entries }}
                                         {{ p.long_entries === 1 ? 'entry' : 'entries' }} over
@@ -261,6 +271,7 @@ async function download(view: 'people' | 'days') {
                                 </TableCell>
                                 <TableCell class="text-right">{{ measured(p, p.active_secs) }}</TableCell>
                                 <TableCell class="text-right">{{ measured(p, p.idle_secs) }}</TableCell>
+                                <TableCell class="text-right">{{ away(p) }}</TableCell>
                                 <TableCell class="text-right">{{ activity(p) }}</TableCell>
                                 <TableCell class="text-right">{{ coverage(p) }}</TableCell>
                                 <TableCell class="text-right">{{ p.days_submitted }}</TableCell>
@@ -279,6 +290,7 @@ async function download(view: 'people' | 'days') {
                                 <TableHead class="text-right">Tracked</TableHead>
                                 <TableHead class="text-right">Active</TableHead>
                                 <TableHead class="text-right">Idle</TableHead>
+                                <TableHead class="text-right">Away</TableHead>
                                 <TableHead class="text-right">Activity</TableHead>
                                 <TableHead class="text-right">Coverage</TableHead>
                                 <TableHead class="text-right">Submitted</TableHead>
@@ -296,6 +308,7 @@ async function download(view: 'people' | 'days') {
                                     <div
                                         v-if="d.long_entry"
                                         class="text-xs text-amber-600"
+                                        :title="LONG_ENTRY_HINT"
                                         data-testid="team_long_entry">
                                         Entry over {{ hours(data.rules.long_entry_secs) }}: check
                                     </div>
@@ -305,6 +318,7 @@ async function download(view: 'people' | 'days') {
                                 </TableCell>
                                 <TableCell class="text-right">{{ measured(d, d.active_secs) }}</TableCell>
                                 <TableCell class="text-right">{{ measured(d, d.idle_secs) }}</TableCell>
+                                <TableCell class="text-right" data-testid="team_away">{{ away(d) }}</TableCell>
                                 <TableCell class="text-right">{{ activity(d) }}</TableCell>
                                 <TableCell class="text-right">{{ coverage(d) }}</TableCell>
                                 <TableCell class="text-right">
@@ -312,7 +326,7 @@ async function download(view: 'people' | 'days') {
                                 </TableCell>
                             </TableRow>
                             <TableRow v-if="data.days.length === 0">
-                                <TableCell colspan="8" class="text-text-tertiary">
+                                <TableCell colspan="9" class="text-text-tertiary">
                                     Nobody tracked time in this period.
                                 </TableCell>
                             </TableRow>
