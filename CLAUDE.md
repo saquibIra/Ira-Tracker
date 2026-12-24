@@ -177,7 +177,7 @@ Rust is installed via rustup; run `source ~/.cargo/env` in a fresh shell if `car
   ```
 - **Production e2e:**
   - Run with `TP_BASE_URL=https://tracker.aasnatech.com TP_AUTOTRACK_URL=https://tracker.aasnatech.com/autotrack` and the Super Admin login.
-  - Afterwards delete the `tp-*@example.com` users with `DeletionService::deleteUser`, which also deletes the organizations they own.
+  - Afterwards delete the run's test organization (`Acme <tag>`, owned by `tp-admin-<tag>@example.com`) with `DeletionService::deleteOrganization`, then the `tp-*-<tag>@example.com` users with `DeletionService::deleteUser`. In that order: `deleteUser` refuses an owner whose organization still has other members, and a deleted employee stays in it as a placeholder member. Then delete the Autotrack rows of that organization id (`activity`, `day_submission`, `hint`, `usage`).
 - **AI health:**
   - `/autotrack/healthz` shows `ai_error` only after a real call has failed; it never calls the AI itself.
   - The Autotrack database (`/data/autotrack.db` in the container, table `usage`) records every AI call: time, model, outcome, `has_image`, tokens and latency.
