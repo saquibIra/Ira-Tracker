@@ -42,9 +42,9 @@ class FakeSolidtime:
         self.extra_projects: list[dict] = []
         self.token_requests: list[dict] = []
         self.timezone = "Asia/Kolkata"
-        # user id -> day -> tracked seconds, answered by the time-entries aggregate report
-        self.tracked: dict[str, dict[str, int]] = {}
-        self.aggregate_params: list[dict] = []
+        # time entries (id, user_id, start, end), listed like solidtime: newest first, by page
+        self.entries: list[dict] = []
+        self.entry_params: list[dict] = []
         self.session_calls: list[tuple[str, str | None]] = []
 
     def handler(self, request: httpx2.Request) -> httpx2.Response:
@@ -142,20 +142,20 @@ class FakeSolidtime:
             )
         if path == "/api/v1/users/me":
             return httpx2.Response(200, json={"data": {"id": "user-admin", "timezone": self.timezone}})
-        if path == f"/api/v1/organizations/{ORG}/time-entries/aggregate":
+        if path == f"/api/v1/organizations/{ORG}/time-entries" and request.method == "GET":
             if member["role"] not in ("owner", "admin"):
                 return httpx2.Response(403, json={"message": "Forbidden"})
-            self.aggregate_params.append(dict(request.url.params))
-            users = [
-                {
-                    "key": user,
-                    "seconds": sum(days.values()),
-                    "grouped_type": "day",
-                    "grouped_data": [{"key": d, "seconds": s} for d, s in days.items()],
-                }
-                for user, days in self.tracked.items()
+            params = dict(request.url.params)
+            self.entry_params.append(params)
+            # Like solidtime: start filters start >= start, end filters start < end.
+            chosen = [
+                e for e in self.entries if params.get("start", "") <= e["start"] < params.get("end", "9999")
             ]
-            return httpx2.Response(200, json={"data": {"grouped_type": "user", "grouped_data": users}})
+            chosen.sort(key=lambda e: (e["start"], e["id"]), reverse=True)
+            offset, limit = int(params.get("offset", 0)), int(params.get("limit", 100))
+            return httpx2.Response(
+                200, json={"data": chosen[offset : offset + limit], "meta": {"total": len(chosen)}}
+            )
         return httpx2.Response(404)
 
 

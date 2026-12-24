@@ -23,6 +23,11 @@ class Unavailable(SolidtimeError):
 
 MAX_PAGES = 20
 
+# Time entries for the team report: solidtime's largest page, and enough pages for a big
+# organization's 93 days.
+ENTRY_PAGE = 500
+MAX_ENTRY_PAGES = 200
+
 # A signed-in web app session used like a token (the Reporting page of the web app calls
 # the team report with it). solidtime checks it as for its own pages: the API cookie and
 # the anti-forgery header must belong together.
@@ -133,23 +138,28 @@ class Solidtime:
     async def me(self, token: str) -> dict:
         return (await self._get(token, f"{self._api}/users/me")).get("data") or {}
 
-    async def tracked_by_user_and_day(
-        self, token: str, org: str, start: str, end: str
-    ) -> dict[str, dict[str, int]]:
-        """Tracked seconds per user id and day, from solidtime's own report (days in the
-        caller's solidtime time zone). Needs the caller to see everyone's time (admins)."""
-        body = await self._get(
-            token,
-            f"{self._api}/organizations/{org}/time-entries/aggregate",
-            {"group": "user", "sub_group": "day", "start": start, "end": end},
-        )
-        out: dict[str, dict[str, int]] = {}
-        for user in (body.get("data") or {}).get("grouped_data") or []:
-            if not user.get("key"):
-                continue
-            days = out.setdefault(str(user["key"]), {})
-            for d in user.get("grouped_data") or []:
-                if d.get("key"):
-                    day = str(d["key"])[:10]
-                    days[day] = days.get(day, 0) + int(d.get("seconds") or 0)
-        return out
+    async def time_entries(self, token: str, org: str, start: str, end: str) -> list[dict]:
+        """Every time entry of the organization that starts at or after `start` and before
+        `end` (UTC, solidtime format), running timers included. Needs the caller to see
+        everyone's time (admins).
+
+        The entries themselves rather than solidtime's aggregate report: that report puts an
+        entry's whole duration on the day it started, so a timer left running overnight made
+        one day 21 hours long. solidtime pages by offset, at most ENTRY_PAGE a page, newest
+        first. Too many entries is an error, never a silently shorter report."""
+        url = f"{self._api}/organizations/{org}/time-entries"
+        found: dict[str, dict] = {}
+        offset = 0
+        for _ in range(MAX_ENTRY_PAGES):
+            body = await self._get(
+                token, url, {"start": start, "end": end, "limit": ENTRY_PAGE, "offset": offset}
+            )
+            page = body.get("data") or []
+            for entry in page:
+                if entry.get("id"):
+                    found[str(entry["id"])] = entry  # an entry added meanwhile can shift a page
+            offset += len(page)
+            total = int((body.get("meta") or {}).get("total") or 0)
+            if not page or offset >= total:
+                return list(found.values())
+        raise Unavailable(f"more than {MAX_ENTRY_PAGES * ENTRY_PAGE} time entries")

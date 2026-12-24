@@ -569,20 +569,24 @@ def create_app(
             raise HTTPException(400, f"Choose up to {team.MAX_DAYS} days")
         if format not in ("json", "csv-people", "csv-days"):
             raise HTTPException(400, "Unknown format")
+        days = team.day_range(first, last)
         try:
             me = await solidtime.me(c.token)
-            utc_start, utc_end, tz = team.utc_bounds(first, last, me.get("timezone"))
+            tz = team.zone(me.get("timezone")).key
             members = await solidtime.members(c.token, c.org_id)
-            tracked = await solidtime.tracked_by_user_and_day(c.token, c.org_id, utc_start, utc_end)
+            entries = await solidtime.time_entries(c.token, c.org_id, *team.fetch_bounds(first, last, tz))
         except SolidtimeError as e:
             log.warning("could not load the team report from solidtime", extra={"error": str(e)})
             raise HTTPException(502, "Could not load the timesheets from the web app") from None
+        tracked = team.tracked_from_entries(entries, tz, days, datetime.now(UTC))
         report = team.build(
             members,
-            tracked,
+            tracked.by_user,
             store.activity_between(c.org_id, start, end),
             store.submissions_between(c.org_id, start, end),
-            team.day_range(first, last),
+            days,
+            tracked.long_entries,
+            tracked.long_days,
         )
         if format == "json":
             return {"start": start, "end": end, "timezone": tz, **report}
