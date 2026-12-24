@@ -168,15 +168,17 @@ def test_csv_opens_in_excel_and_keeps_names_as_text():
     people = team.to_csv(report, "people")
     assert people.startswith(
         "﻿Person,Email,Days worked,Tracked (h),Average per day (h),Measured (h),Active (h),Idle (h),"
-        "Activity (%),Days submitted,Coverage (%),Entries over 8 h\r\n"
+        "Activity (%),Days submitted,Coverage (%),Entries over 8 h,Away (h)\r\n"
     ), "new columns come after the ones a sheet may already read by position"
-    assert "\r\n'=HYPERLINK(1),'+x@example.com,1,1.50,1.50,1.00,0.75,0.25,75,0,67,0\r\n" in people
+    assert "\r\n'=HYPERLINK(1),'+x@example.com,1,1.50,1.50,1.00,0.75,0.25,75,0,67,0,0.00\r\n" in people
     days = team.to_csv(report, "days")
     assert days.startswith(
         "﻿Date,Person,Email,Tracked (h),Measured (h),Active (h),Idle (h),Activity (%),Day submitted,"
-        "Coverage (%),Entry over 8 h,Counted as worked day\r\n"
+        "Coverage (%),Entry over 8 h,Counted as worked day,Away (h)\r\n"
     )
-    assert "\r\n2026-12-08,'=HYPERLINK(1),'+x@example.com,1.50,1.00,0.75,0.25,75,no,67,no,yes\r\n" in days
+    assert (
+        "\r\n2026-12-08,'=HYPERLINK(1),'+x@example.com,1.50,1.00,0.75,0.25,75,no,67,no,yes,0.00\r\n" in days
+    )
 
 
 def test_missing_measurements_read_no_data_everywhere_in_the_csv():
@@ -189,10 +191,10 @@ def test_missing_measurements_read_no_data_everywhere_in_the_csv():
         DAYS,
     )
     people = team.to_csv(report, "people").splitlines()
-    assert people[1] == "Asha,asha@example.com,1,3.00,3.00,No data,No data,No data,No data,0,0,0"
-    assert people[2] == "bilal,bilal@example.com,0,0.00,No data,10.00,4.00,6.00,40,0,No data,0"
+    assert people[1] == "Asha,asha@example.com,1,3.00,3.00,No data,No data,No data,No data,0,0,0,0.00"
+    assert people[2] == "bilal,bilal@example.com,0,0.00,No data,10.00,4.00,6.00,40,0,No data,0,0.00"
     days = team.to_csv(report, "days").splitlines()
-    assert "2026-12-08,Asha,asha@example.com,3.00,No data,No data,No data,No data,no,0,no,yes" in days
+    assert "2026-12-08,Asha,asha@example.com,3.00,No data,No data,No data,No data,no,0,no,yes,0.00" in days
     low = team.build(
         MEMBERS, {"u-a": {"2026-12-08": 10 * 3600}}, {("m-a", "2026-12-08"): (3600, 1800)}, {}, DAYS
     )
@@ -319,3 +321,42 @@ def test_only_the_team_report_accepts_a_session(client):
     assert client.get("/v1/config", headers=web()).status_code == 401
     assert client.get("/v1/admin/projects", headers=web()).status_code == 401
     assert client.put("/v1/activity", headers=web(), json={"blocks": []}).status_code == 401
+
+
+def test_away_is_the_untracked_time_inside_the_working_day():
+    # 24 Dec 2026, owner: the app tracks by itself, and the report says how long the person was
+    # not working. IST: 09:00-13:00, lunch, 14:00-17:30, a short break, 17:45-18:30; then the
+    # evening does not count.
+    day = ["2026-12-08"]
+    entries = [
+        entry("e1", "u-a", "2026-12-08T03:30:00Z", "2026-12-08T07:30:00Z"),
+        entry("e2", "u-a", "2026-12-08T08:30:00Z", "2026-12-08T12:00:00Z"),
+        entry("e3", "u-a", "2026-12-08T12:15:00Z", "2026-12-08T13:00:00Z"),
+        entry("e4", "u-b", "2026-12-08T04:00:00Z", "2026-12-08T05:00:00Z"),  # one block: no away
+    ]
+    tracked = team.tracked_from_entries(entries, IST, day, NOW)
+    assert tracked.away == {"u-a": {"2026-12-08": 75 * 60}}
+    report = team.build(MEMBERS, tracked.by_user, {}, {}, day, away_by_user=tracked.away)
+    asha = next(r for r in report["days"] if r["name"] == "Asha")
+    assert (asha["tracked_secs"], asha["away_secs"]) == ((4 * 60 + 210 + 45) * 60, 75 * 60)
+    assert next(p for p in report["people"] if p["name"] == "Asha")["away_secs"] == 75 * 60
+    assert next(r for r in report["days"] if r["name"] == "bilal")["away_secs"] == 0
+    assert team.to_csv(report, "days").splitlines()[1].endswith(",1.25")
+
+
+def test_away_is_per_day_and_never_counts_overlaps_or_the_night():
+    days = ["2026-12-07", "2026-12-08"]
+    entries = [
+        # 7 Dec 22:00 to 8 Dec 01:00 IST, then 8 Dec 09:00-10:00 IST: the night is not away time
+        entry("n1", "u-a", "2026-12-07T16:30:00Z", "2026-12-07T19:30:00Z"),
+        entry("n2", "u-a", "2026-12-08T03:30:00Z", "2026-12-08T04:30:00Z"),
+        # overlapping entries (imported data) count once
+        entry("o1", "u-b", "2026-12-08T03:30:00Z", "2026-12-08T05:30:00Z"),
+        entry("o2", "u-b", "2026-12-08T04:30:00Z", "2026-12-08T05:00:00Z"),
+        entry("o3", "u-b", "2026-12-08T06:00:00Z", None),  # running: counts until now
+    ]
+    tracked = team.tracked_from_entries(entries, IST, days, datetime(2026, 12, 8, 7, 0, tzinfo=UTC))
+    # u-a on 8 Dec: 00:00-01:00 and 09:00-10:00 IST, so 8 h between them
+    assert tracked.away["u-a"] == {"2026-12-08": 8 * 3600}
+    assert tracked.away["u-b"] == {"2026-12-08": 30 * 60}
+    assert team.away_secs([]) == 0

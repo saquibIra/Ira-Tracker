@@ -587,6 +587,7 @@ def create_app(
             days,
             tracked.long_entries,
             tracked.long_days,
+            tracked.away,
         )
         if format == "json":
             return {"start": start, "end": end, "timezone": tz, **report}

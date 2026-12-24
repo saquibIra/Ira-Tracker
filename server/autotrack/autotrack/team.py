@@ -5,7 +5,12 @@
 - Measured / active / idle: the desktop app's activity level (0.3.5 or later, with the
   person's consent): seconds the app watched a timer run, and of those the seconds with
   keyboard or mouse use. Idle = measured minus active. Never keys, text or positions.
-- Days are in the admin's solidtime time zone (tracked) and the person's local day
+- Away: the time between the day's first and last tracked minute that is not tracked:
+  breaks, time away from the computer (the desktop app stops the timer after 10 minutes
+  without keyboard or mouse use and starts again when the person is back), private pauses.
+  Since desktop 0.3.6 tracking is fully automatic, so that is the time not worked within the
+  working day. Before the first and after the last tracked minute nothing counts (evenings).
+- Days are in the admin's solidtime time zone (tracked, away) and the person's local day
   (activity); for a team in one time zone they are the same.
 
 Rules from HR's testing list (22 Dec 2026):
@@ -53,6 +58,7 @@ class Totals:
     tracked_secs: int = 0
     measured_secs: int = 0
     active_secs: int = 0
+    away_secs: int = 0
 
     @property
     def idle_secs(self) -> int:
@@ -84,6 +90,7 @@ class Totals:
         self.tracked_secs += other.tracked_secs
         self.measured_secs += other.measured_secs
         self.active_secs += other.active_secs
+        self.away_secs += other.away_secs
 
     def public(self) -> dict:
         return {
@@ -94,6 +101,7 @@ class Totals:
             "activity_pct": self.activity_pct,
             "coverage_pct": self.coverage_pct,
             "enough_data": self.enough_data,
+            "away_secs": self.away_secs,
         }
 
 
@@ -115,6 +123,7 @@ class Tracked:
     by_user: dict[str, dict[str, int]] = field(default_factory=dict)  # user -> day -> seconds
     long_entries: dict[str, int] = field(default_factory=dict)  # user -> entries over the limit
     long_days: dict[str, set[str]] = field(default_factory=dict)  # user -> days they touch
+    away: dict[str, dict[str, int]] = field(default_factory=dict)  # user -> day -> seconds
 
 
 def day_range(start: date, end: date) -> list[str]:
@@ -147,10 +156,9 @@ def _parse_time(value: object) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-def split_by_day(start: datetime, end: datetime, tz: ZoneInfo) -> dict[str, int]:
-    """Seconds of [start, end) on each local day of `tz`. Lengths are taken in UTC, so a day
-    with a daylight-saving change has its real 23 or 25 hours."""
-    out: dict[str, int] = {}
+def pieces_by_day(start: datetime, end: datetime, tz: ZoneInfo) -> list[tuple[str, datetime, datetime]]:
+    """[start, end) cut at each local midnight of `tz`: (day, piece start, piece end) in UTC."""
+    out: list[tuple[str, datetime, datetime]] = []
     current, end = start.astimezone(UTC), end.astimezone(UTC)
     while current < end:
         day = current.astimezone(tz).date()
@@ -158,23 +166,52 @@ def split_by_day(start: datetime, end: datetime, tz: ZoneInfo) -> dict[str, int]
         if midnight <= current:  # a zone whose clocks skip midnight itself
             midnight = current + timedelta(hours=1)
         piece_end = min(midnight, end)
-        key = day.isoformat()
-        out[key] = out.get(key, 0) + int((piece_end - current).total_seconds())
+        out.append((day.isoformat(), current, piece_end))
         current = piece_end
     return out
 
 
+def split_by_day(start: datetime, end: datetime, tz: ZoneInfo) -> dict[str, int]:
+    """Seconds of [start, end) on each local day of `tz`. Lengths are taken in UTC, so a day
+    with a daylight-saving change has its real 23 or 25 hours."""
+    out: dict[str, int] = {}
+    for day, a, b in pieces_by_day(start, end, tz):
+        out[day] = out.get(day, 0) + int((b - a).total_seconds())
+    return out
+
+
+def away_secs(pieces: list[tuple[datetime, datetime]]) -> int:
+    """Untracked seconds between the first start and the last end of one day's pieces
+    (overlapping pieces count once)."""
+    if not pieces:
+        return 0
+    ordered = sorted(pieces)
+    gaps, reach = 0.0, ordered[0][1]
+    for a, b in ordered[1:]:
+        if a > reach:
+            gaps += (a - reach).total_seconds()
+        reach = max(reach, b)
+    return int(gaps)
+
+
 def tracked_from_entries(entries: list[dict], tz_name: str | None, days: list[str], now: datetime) -> Tracked:
     """Tracked seconds per user and local day from solidtime time entries (a running timer
-    counts until `now`), and the entries longer than LONG_ENTRY_SECS."""
+    counts until `now`), the entries longer than LONG_ENTRY_SECS, and the away time between
+    the day's first and last tracked minute."""
     tz, wanted, out = zone(tz_name), set(days), Tracked()
+    spans: dict[str, dict[str, list[tuple[datetime, datetime]]]] = {}
     for entry in entries:
         user = str(entry.get("user_id") or "")
         start = _parse_time(entry.get("start"))
         end = _parse_time(entry.get("end")) if entry.get("end") is not None else now
         if not user or start is None or end is None or end <= start:
             continue
-        per_day = {d: s for d, s in split_by_day(start, end, tz).items() if d in wanted and s > 0}
+        pieces = [(d, a, b) for d, a, b in pieces_by_day(start, end, tz) if d in wanted and b > a]
+        per_day: dict[str, int] = {}
+        for d, a, b in pieces:
+            per_day[d] = per_day.get(d, 0) + int((b - a).total_seconds())
+            spans.setdefault(user, {}).setdefault(d, []).append((a, b))
+        per_day = {d: s for d, s in per_day.items() if s > 0}
         if not per_day:
             continue
         user_days = out.by_user.setdefault(user, {})
@@ -183,6 +220,11 @@ def tracked_from_entries(entries: list[dict], tz_name: str | None, days: list[st
         if (end - start).total_seconds() > LONG_ENTRY_SECS:
             out.long_entries[user] = out.long_entries.get(user, 0) + 1
             out.long_days.setdefault(user, set()).update(per_day)
+    for user, by_day in spans.items():
+        for day, pieces in by_day.items():
+            gap = away_secs(pieces)
+            if gap > 0:
+                out.away.setdefault(user, {})[day] = gap
     return out
 
 
@@ -194,11 +236,13 @@ def build(
     days: list[str],
     long_entries: dict[str, int] | None = None,
     long_days: dict[str, set[str]] | None = None,
+    away_by_user: dict[str, dict[str, int]] | None = None,
 ) -> dict:
     """members: solidtime members (id, user_id, name, email, role); tracked_by_user: user id ->
     day -> seconds; activity: (member id, day) -> (measured, active); submissions: (member id,
     day) -> submitted_at; long_entries / long_days: user id -> entries over LONG_ENTRY_SECS and
-    the days they touch. Everyone in the organization is listed, also without time."""
+    the days they touch; away_by_user: user id -> day -> untracked seconds within the working
+    day. Everyone in the organization is listed, also without time."""
     wanted = set(days)
     people: dict[str, Person] = {}
     user_to_member: dict[str, str] = {}
@@ -222,6 +266,13 @@ def build(
         for day, secs in per_day.items():
             if day in wanted and secs > 0:
                 person(mid).days.setdefault(day, Totals()).tracked_secs += int(secs)
+    for user_id, per_day in (away_by_user or {}).items():
+        mid = user_to_member.get(user_id)
+        if mid is None:
+            continue
+        for day, secs in per_day.items():
+            if day in wanted and secs > 0:
+                person(mid).days.setdefault(day, Totals()).away_secs += int(secs)
     for (mid, day), (measured, active) in activity.items():
         if day in wanted and measured > 0:
             t = person(mid).days.setdefault(day, Totals())
@@ -323,6 +374,7 @@ def to_csv(report: dict, view: str) -> str:
                 "Days submitted",
                 "Coverage (%)",
                 f"Entries over {long_hours}",
+                "Away (h)",
             ]
         )
         for p in report["people"]:
@@ -340,6 +392,7 @@ def to_csv(report: dict, view: str) -> str:
                     p["days_submitted"],
                     _coverage(p),
                     p["long_entries"],
+                    _hours(p["away_secs"]),
                 ]
             )
     else:
@@ -357,6 +410,7 @@ def to_csv(report: dict, view: str) -> str:
                 "Coverage (%)",
                 f"Entry over {long_hours}",
                 "Counted as worked day",
+                "Away (h)",
             ]
         )
         for d in report["days"]:
@@ -374,6 +428,7 @@ def to_csv(report: dict, view: str) -> str:
                     _coverage(d),
                     "yes" if d["long_entry"] else "no",
                     "yes" if d["worked"] else "no",
+                    _hours(d["away_secs"]),
                 ]
             )
     return "﻿" + buf.getvalue()
