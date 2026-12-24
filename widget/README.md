@@ -26,39 +26,17 @@ The welcome window opens. Click **Sign in**: your default browser opens the loca
 
 ## 4. Test checklist
 
-| # | Do this | Expect |
-|---|---------|--------|
-| 1 | Press **⌘⇧T** | Quick switcher opens with Recent and All projects |
-| 2 | Type `pos back`, press **Enter** | Switcher closes; tray icon turns teal; hovering it shows `POS Revamp — 0:00` |
-| 3 | Refresh the platform in the browser | Running timer on Acme – POS Revamp · Backend within ~5 s |
-| 4 | ⌘⇧T, click the description under the running timer, type text, **Enter** | Description appears on the platform |
-| 5 | ⌘⇧T, pick another project, **Tab**, type a description, **Enter** | First entry stops, second starts; both on the platform, no overlap |
-| 6 | Click the menu bar icon | Menu shows status, Stop, your recent projects |
-| 7 | Click a recent project in the menu | Timer switches to it |
-| 8 | Menu → **Stop timer** | Tray icon turns grey; entry ends on the platform |
-| 9 | **Offline:** `docker compose stop app` (in `server/local`), switch projects 2–3 times | Switching still instant; tooltip says "Offline · N waiting to sync" |
-| 10 | `docker compose start app`, wait ~1 min | All offline entries appear on the platform, no duplicates |
-| 11 | Quit (menu → Quit), run `npm run tauri dev` again | Still signed in; running timer and recent list intact |
-| 12 | Hover the tray icon | Tooltip shows project short name and elapsed time; icon is green while running, grey when stopped |
-
-### Idle, lock and sleep (W6/W7)
-
-Start with a short threshold so you don't wait 10 minutes:
-
-```bash
-TIMEPILOT_IDLE_SECS=30 npm run tauri dev
-```
+Tracking is fully automatic (0.3.6): there is nothing to start or stop. The full checklist is [docs/MANUAL_TEST_PLAN.md](../docs/MANUAL_TEST_PLAN.md) (Part B); the quick version:
 
 | # | Do this | Expect |
 |---|---------|--------|
-| 13 | Start a timer, don't touch keyboard/mouse for 40 s, then move the mouse | Within ~3 s a prompt appears top-right: "You were away for … min" |
-| 14 | Click **Keep** | Prompt closes; timer unchanged |
-| 15 | Repeat, click **Discard** | The away time is cut out: the entry ends when you left and a new one starts when you came back |
-| 16 | Repeat, click **Assign to…**, pick another project | The away time becomes an entry on that project; the original timer continues |
-| 17 | Lock the screen (Ctrl+Cmd+Q) for 40 s, unlock | Same prompt |
-| 18 | Close the lid / sleep for a minute, wake | Same prompt |
-
-Note: the prompt only appears for periods longer than the threshold, and only while a timer runs.
+| 1 | Accept **Automatic time tracking**, allow Screen Recording, quit and reopen | Within ~20 s the tray icon turns teal: tracking started by itself |
+| 2 | Add a keyword (settings page, http://localhost:8010/admin/) that appears in a window title, work in that window | Within 5 min the block has that project ("decided by project keywords") |
+| 3 | A window whose title says nothing but whose screen shows the keyword (editor sidebar) | "decided by project keywords on screen" at the next capture |
+| 4 | `docker compose stop app` (in `server/local`), keep working, `docker compose start app` | Entries appear once on the platform, no duplicates |
+| 5 | Start with `TIMEPILOT_IDLE_SECS=30`, leave keyboard and mouse 40 s, come back | Tracking stopped when you left and resumes by itself; the review shows the gap with **Add as work…** |
+| 6 | Lock the screen or sleep the Mac, come back | Same: stops when you left, resumes when you are back |
+| 7 | Quit, start again | Still signed in; tracking continues by itself |
 
 ## 5. Useful commands
 

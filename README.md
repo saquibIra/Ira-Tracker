@@ -6,7 +6,7 @@ Time tracking that keeps up with your team. Organizations manage projects and pe
 - **Desktop app** (`widget`): Tauri 2 tray app for macOS and Windows (Rust + TypeScript). Sign-in happens in the browser (OAuth 2.0 with PKCE).
 - **Autotrack service** (`server/autotrack`): FastAPI service for AI auto-tracking (Gemini or Claude decides which project a window belongs to when keywords and what the app has learned are not enough), the auto-tracking settings page and day submissions.
 
-**Privacy.** Auto-tracking is opt-in, with a consent screen. The app reads the front window's app and title locally and takes a small grayscale screenshot every few minutes while tracking. Screenshots stay on the person's own computer for a few days for their end-of-day review. Only when the window title is not enough is a screenshot sent to the Autotrack service for classification; the server never stores it. What people type, which keys they press and where the mouse is are never captured; the app only notices whether there was keyboard or mouse use, to stop the timer when someone is away and to show an activity level (share of tracked time with input) to the person and their admins. Password managers and personal messengers are excluded, and people can pause at any time.
+**Privacy.** Auto-tracking is opt-in, with a consent screen. The app reads the front window's app and title locally and takes a small grayscale screenshot every few minutes while tracking. Screenshots stay on the person's own computer for a few days for their end-of-day review. Only when the window title is not enough is a screenshot sent to the Autotrack service for classification; the server never stores it. What people type, which keys they press and where the mouse is are never captured; the app only notices whether there was keyboard or mouse use, to stop the timer when someone is away and to show an activity level (share of tracked time with input) to the person and their admins. Project keywords are also looked for in the screenshot's text, which is read on the person's computer and never kept or sent. Password managers and personal messengers are excluded, and people can pause at any time. Tracking is fully automatic: there is no timer to start or stop, in the app or on the website.
 
 ## How people get in
 
@@ -21,7 +21,7 @@ Sign-up is by invitation only.
 ```
 .
 ├── widget/              Time Pilot desktop app (Tauri 2)
-│   ├── src/             TypeScript UI (welcome/sign-in, switcher, consent, review)
+│   ├── src/             TypeScript UI (welcome/sign-in, consent, review)
 │   └── src-tauri/       Rust core: tray, SQLite queue, sync, OAuth sign-in, auto-tracking
 ├── server/
 │   ├── web/             Web platform: solidtime fork (Dockerfile, overlay/, patches.mjs)

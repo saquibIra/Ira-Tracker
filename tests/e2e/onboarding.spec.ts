@@ -29,6 +29,8 @@ let pendingLinkApi = ''; // the link endpoint of an invitation nobody accepts
 let superAdminState: State;
 let adminState: State;
 let employeeState: State;
+let employeeOrgId = '';
+let employeeMemberId = '';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -281,6 +283,8 @@ test('desktop tokens: exchange, short lifetime, refresh, API and Autotrack acces
 
     const project = projects.find((p: { name: string }) => p.name === PROJECT);
     const memberId = memberships[0].id;
+    employeeOrgId = orgId;
+    employeeMemberId = memberId;
     const utc = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
 
     // The desktop app reports its running timer; the server answers whether it still runs.
@@ -368,6 +372,8 @@ test('the admin sees each person\'s hours, active and idle time under Reporting 
     await expect(page.getByTestId('team_days').getByRole('row').filter({ hasText: 'Bob Builder' })).toContainText('80%');
     // All of the 10 minutes were measured, and the page says how days and activity are judged.
     await expect(person).toContainText('100%'); // coverage
+    // One block, so no time away between the first and last tracked minute.
+    await expect(page.getByTestId('team_days').getByRole('row').filter({ hasText: 'Bob Builder' }).getByTestId('team_away')).toBeVisible();
     await expect(page.getByTestId('team_rules')).toContainText('A day counts as worked from 5 minutes');
     const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('team_export_people').click()]);
     expect(download.suggestedFilename()).toMatch(/^time-pilot-people-\d{4}-\d{2}-\d{2}-to-\d{4}-\d{2}-\d{2}\.csv$/);
@@ -408,6 +414,50 @@ test('an employee cannot open the auto-tracking settings', async ({ browser }) =
     await page.goto(`${AUTOTRACK}/admin/`);
     await page.getByRole('button', { name: 'Sign in with Time Pilot' }).click();
     await expect(page.getByText('You are not an owner or admin of any organization.')).toBeVisible();
+    await ctx.close();
+});
+
+test('tracking is automatic: the website shows no timer controls and cannot start a timer', async ({ browser }) => {
+    test.skip(!employeeState || !employeeOrgId, 'needs the employee and the desktop step');
+    const ctx = await browser.newContext({ storageState: employeeState });
+    const page = await ctx.newPage();
+    await page.goto('/dashboard');
+    await expect(page.getByTestId('timepilot_auto_timer')).toContainText('tracked automatically by the Time Pilot desktop app');
+    await expect(page.getByTestId('timer_button')).toHaveCount(0);
+    await page.goto('/time');
+    await expect(page.getByTestId('timepilot_auto_timer')).toBeVisible();
+    await expect(page.getByTestId('timer_button')).toHaveCount(0);
+
+    // The API refuses a running timer from the website's session (the desktop app's own
+    // token may: see the desktop step); a finished entry (corrections) is still accepted.
+    const api = `/api/v1/organizations/${employeeOrgId}/time-entries`;
+    const utc = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+    const call = (method: string, url: string, body?: object) =>
+        page.evaluate(
+            async ({ method, url, body }) => {
+                const xsrf = decodeURIComponent(document.cookie.match(/XSRF-TOKEN=([^;]+)/)?.[1] ?? '');
+                const r = await fetch(url, {
+                    method,
+                    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': xsrf },
+                    body: body ? JSON.stringify(body) : undefined,
+                });
+                return { status: r.status, text: await r.text() };
+            },
+            { method, url, body },
+        );
+    const start = utc(Date.now() - 40 * 24 * 3600_000); // far outside the report's range
+    const running = await call('POST', api, { member_id: employeeMemberId, start, end: null, billable: false });
+    expect(running.status, running.text).toBe(403);
+    expect(running.text).toContain('Time Pilot desktop app');
+    const finished = await call('POST', api, {
+        member_id: employeeMemberId,
+        start,
+        end: utc(Date.parse(start) + 30 * 60_000),
+        billable: false,
+    });
+    expect(finished.status, finished.text).toBe(201);
+    const removed = await call('DELETE', `${api}/${JSON.parse(finished.text).data.id}`);
+    expect(removed.status, removed.text).toBe(204);
     await ctx.close();
 });
 
