@@ -366,12 +366,28 @@ test('the admin sees each person\'s hours, active and idle time under Reporting 
     await expect(person).toContainText('0h 02min'); // idle
     await expect(person).toContainText('80%');
     await expect(page.getByTestId('team_days').getByRole('row').filter({ hasText: 'Bob Builder' })).toContainText('80%');
+    // All of the 10 minutes were measured, and the page says how days and activity are judged.
+    await expect(person).toContainText('100%'); // coverage
+    await expect(page.getByTestId('team_rules')).toContainText('A day counts as worked from 5 minutes');
     const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('team_export_people').click()]);
     expect(download.suggestedFilename()).toMatch(/^time-pilot-people-\d{4}-\d{2}-\d{2}-to-\d{4}-\d{2}-\d{2}\.csv$/);
     let text = '';
     for await (const chunk of (await download.createReadStream())!) text += chunk.toString();
     expect(text).toContain('Person,Email,Days worked,Tracked (h)');
     expect(text).toMatch(/Bob Builder,tp-employee-[^,]+,1,0\.17,0\.17,0\.17,0\.13,0\.03,80,0/);
+    await ctx.close();
+});
+
+test('the admin sees everyone in Team Activity with the time tracked today, also on a laptop-sized window', async ({ browser }) => {
+    test.skip(!adminState, 'needs the admin');
+    // 1100 px is between solidtime's lg and xl breakpoints, where it used to hide the card.
+    const ctx = await browser.newContext({ storageState: adminState, viewport: { width: 1100, height: 900 } });
+    const page = await ctx.newPage();
+    await page.goto('/dashboard');
+    const card = page.getByTestId('team_activity');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('Bob Builder');
+    await expect(card).toContainText('Today: 0h 10min');
     await ctx.close();
 });
 

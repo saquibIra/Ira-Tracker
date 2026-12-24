@@ -99,6 +99,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build image
         run: docker build -t time-pilot/web:ci server/web
+      - name: Type-check the frontend
+        # The image build runs only `vite build`, which strips types without checking them.
+        run: |
+          docker build -q --target assets -t time-pilot/web-assets:ci server/web
+          docker run --rm --entrypoint sh time-pilot/web-assets:ci -c "cd /src && npx vue-tsc --noEmit"
       - name: PHP syntax
         run: |
           files=$(cd server/web/overlay && find . -name '*.php' | sed 's|^\./||')
