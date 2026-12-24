@@ -904,9 +904,6 @@ pub async fn monitor(app: AppHandle) {
             last_refresh = Some(now);
             last_hints = Some(now);
             let _ = crate::refresh_tray(&app);
-        } else if last_hints.is_none_or(|t| (now - t).num_seconds() >= HINTS_REFRESH_SECS) {
-            last_hints = Some(now);
-            refresh_hints(&app).await;
         }
         if st
             .relabel_due
@@ -929,6 +926,15 @@ pub async fn monitor(app: AppHandle) {
         }
         if idle::system_idle_secs().is_some_and(|i| i >= IDLE_SKIP_SECS) {
             continue;
+        }
+        // New keywords, only while someone works (no requests while nobody is there).
+        if last_hints.is_none_or(|t| (now - t).num_seconds() >= HINTS_REFRESH_SECS) {
+            last_hints = Some(now);
+            if refresh_hints(&app).await {
+                relabel_review(&app);
+                st.relabel_due
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            }
         }
         let Ok(Some(active)) = tokio::task::spawn_blocking(context::active).await else {
             continue;
