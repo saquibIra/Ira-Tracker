@@ -275,34 +275,9 @@ fn next_start_from(c: &Connection, at: &str, except: &str) -> rusqlite::Result<O
     )
 }
 
-/// Away, "count the time": the stopped entry `local_id` ends at `to` instead, but never
-/// past the start of a later entry. Returns its end, or None if it is gone or running.
-pub fn extend_until(
-    c: &mut Connection,
-    local_id: &str,
-    to: &str,
-) -> rusqlite::Result<Option<String>> {
-    let tx = c.transaction()?;
-    let Some(end) = entry(&tx, local_id)?.and_then(|e| e.end) else {
-        return Ok(None);
-    };
-    let to = match next_start_from(&tx, &end, local_id)? {
-        Some(next) if next.as_str() < to => next,
-        _ => to.to_string(),
-    };
-    if to > end {
-        tx.execute(
-            "UPDATE entry SET end=?, dirty=1, rev=rev+1 WHERE local_id=?",
-            params![to, local_id],
-        )?;
-    }
-    tx.commit()?;
-    Ok(Some(to.max(end)))
-}
-
-/// Away, "assign": `[from, to)` becomes a finished entry of its own, cut short where a
-/// later entry starts. Returns its end, or None if that leaves nothing (or `from` lies
-/// inside another entry).
+/// A gap added as work in the review ("Add as work"): `[from, to)` becomes a finished
+/// entry of its own, cut short where a later entry starts. Returns its end, or None if
+/// that leaves nothing (or `from` lies inside another entry).
 pub fn add_finished(
     c: &mut Connection,
     e: &NewEntry,
@@ -414,6 +389,8 @@ pub fn prune(c: &Connection, before: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// An edit of the running entry (tests: a local change while a sync is in flight).
+#[cfg(test)]
 pub fn set_running_description(c: &Connection, description: &str) -> rusqlite::Result<()> {
     c.execute(
         "UPDATE entry SET description=?, dirty=1, rev=rev+1
@@ -421,17 +398,6 @@ pub fn set_running_description(c: &Connection, description: &str) -> rusqlite::R
         [description],
     )?;
     Ok(())
-}
-
-/// Most recently used distinct project/task pairs.
-pub fn recent(c: &Connection, n: usize) -> rusqlite::Result<Vec<(String, Option<String>)>> {
-    let mut s = c.prepare(
-        "SELECT project_id, task_id FROM entry
-         WHERE deleted=0 AND project_id IS NOT NULL
-         GROUP BY project_id, task_id ORDER BY MAX(start) DESC LIMIT ?",
-    )?;
-    let rows = s.query_map([n as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    rows.collect()
 }
 
 /// Dirty rows to push, oldest first. Rows the server rejected are skipped until edited again.
@@ -552,6 +518,19 @@ pub fn merge_remote(c: &mut Connection, entries: &[RemoteEntry]) -> rusqlite::Re
 }
 
 // ---------- day review (W8) ----------
+
+/// Auto-tracked "Needs review" blocks (no project) that end after `from`, oldest first,
+/// including a running one. Rows the server refused are left for the person to fix.
+pub fn review_blocks(c: &Connection, from: &str) -> rusqlite::Result<Vec<Entry>> {
+    let mut s = c.prepare(&format!(
+        "SELECT {COLS} FROM entry
+         WHERE deleted=0 AND project_id IS NULL AND source='auto'
+           AND (end IS NULL OR end > ?) AND (error_rev IS NULL OR error_rev != rev)
+         ORDER BY start"
+    ))?;
+    let rows = s.query_map([from], row)?;
+    rows.collect()
+}
 
 /// Entries overlapping `[from, to)`, oldest first (includes the running one).
 pub fn day_entries(c: &Connection, from: &str, to: &str) -> rusqlite::Result<Vec<Entry>> {
@@ -969,6 +948,14 @@ pub fn capture_ids(c: &Connection) -> rusqlite::Result<Vec<String>> {
     s.query_map([], |r| r.get(0))?.collect()
 }
 
+/// A migrated in-memory database (unit tests of other modules).
+#[cfg(test)]
+pub fn test_conn() -> Connection {
+    let c = Connection::open_in_memory().unwrap();
+    migrate(&c).unwrap();
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1023,31 +1010,6 @@ mod tests {
             entry(&c, &id2).unwrap().is_none(),
             "never before the start: nothing left"
         );
-    }
-
-    #[test]
-    fn counting_away_time_extends_the_entry_up_to_the_next_one() {
-        let mut c = mem();
-        start(&mut c, "p", None, "", false, &T("09:00")).unwrap();
-        let id = running_id(&c);
-        stop_running_at(&mut c, &id, &T("10:00")).unwrap();
-        assert_eq!(
-            extend_until(&mut c, &id, &T("11:00")).unwrap(),
-            Some(T("11:00"))
-        );
-        start(&mut c, "q", None, "", false, &T("11:30")).unwrap();
-        assert_eq!(
-            extend_until(&mut c, &id, &T("12:00")).unwrap(),
-            Some(T("11:30")),
-            "capped by q"
-        );
-        let q = running_id(&c);
-        assert_eq!(
-            extend_until(&mut c, &q, &T("13:00")).unwrap(),
-            None,
-            "running"
-        );
-        assert_eq!(extend_until(&mut c, "nope", &T("13:00")).unwrap(), None);
     }
 
     #[test]

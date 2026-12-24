@@ -8,6 +8,7 @@ mod db;
 mod idle;
 mod input;
 mod oauth;
+mod ocr;
 mod review;
 mod secret;
 mod shots;
@@ -22,18 +23,16 @@ use std::time::Duration;
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tokio::sync::Notify;
 
 const TRAY_ID: &str = "main";
-const SWITCHER: &str = "switcher";
 const LOGIN: &str = "login";
 const AUTO: &str = "auto";
-/// Days of server history pulled into the local store (recent list, later the day review).
+/// Days of server history pulled into the local store (the day review).
 const PULL_DAYS: i64 = 7;
-/// Background sync interval; user actions trigger an earlier sync.
+/// Background sync interval; local changes trigger an earlier sync.
 const SYNC_EVERY: Duration = Duration::from_secs(60);
-/// Catalog (projects/tasks) is refreshed when the switcher opens if older than this.
+/// Catalog (projects/tasks) is refreshed when the day review opens if older than this.
 const CATALOG_MAX_AGE_SECS: i64 = 10 * 60;
 
 struct AppState {
@@ -50,6 +49,8 @@ struct AppState {
     policy: Mutex<ai::Policy>,
     hints: Mutex<Vec<ai::Hint>>,
     auto_kick: Notify,
+    /// Keywords or the catalog changed: auto-tracking looks at "Needs review" blocks again.
+    relabel_due: AtomicBool,
     /// App data folder (database, kept screenshots).
     data_dir: std::path::PathBuf,
     /// The signed-in session (access and refresh token); also kept in the keychain.
@@ -170,8 +171,6 @@ struct UiState {
     signed_in: bool,
     base_url: Option<String>,
     running: Option<Running>,
-    recent: Vec<Item>,
-    items: Vec<Item>,
     pending: i64,
     offline: bool,
     error: Option<String>,
@@ -192,27 +191,12 @@ fn running(st: &AppState) -> Option<Running> {
     })
 }
 
-fn recent(st: &AppState) -> Vec<Item> {
-    let pairs = db::recent(&st.db.lock().unwrap(), 5).unwrap_or_default();
-    let cat = st.catalog.lock().unwrap();
-    pairs
-        .iter()
-        .filter_map(|(p, t)| cat.item(p, t.as_deref()))
-        .collect()
-}
-
-fn ui_state(st: &AppState, with_items: bool) -> UiState {
+fn ui_state(st: &AppState) -> UiState {
     let cfg = st.cfg.lock().unwrap().clone();
     UiState {
         signed_in: cfg.is_some(),
         base_url: cfg.map(|c| c.base),
         running: running(st),
-        recent: recent(st),
-        items: if with_items {
-            st.catalog.lock().unwrap().items()
-        } else {
-            vec![]
-        },
         pending: db::pending_count(&st.db.lock().unwrap()),
         offline: st.offline.load(SeqCst),
         error: st.last_error.lock().unwrap().clone(),
@@ -292,24 +276,44 @@ fn tray_icon(running: bool) -> tauri::image::Image<'static> {
     tauri::image::Image::from_bytes(bytes).expect("bundled tray icon")
 }
 
+/// The tray menu. Tracking is fully automatic (0.3.6): no start, stop or switch here; the
+/// menu shows what is tracked, opens the day review, pauses for private time and leads to
+/// the setup while auto-tracking is not on yet.
 fn refresh_tray(app: &AppHandle) -> tauri::Result<()> {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return Ok(());
     };
     let st = app.state::<AppState>();
-    let s = ui_state(&st, false);
+    let s = ui_state(&st);
+    let (enabled, paused_until) = {
+        let a = st.auto.lock().unwrap();
+        (
+            a.enabled,
+            a.paused_until.filter(|t| *t > chrono::Utc::now()),
+        )
+    };
+    let away = st.away.lock().unwrap().as_ref().map(|a| a.start.clone());
 
-    let status = match &s.running {
-        Some(r) => format!(
-            "● {} ({}){}",
+    let status = match (&s.running, &away, paused_until) {
+        (Some(r), _, _) => format!(
+            "● {} ({})",
             r.item
                 .as_ref()
                 .map(label)
                 .unwrap_or_else(|| "Needs review".into()),
             elapsed(&r.start),
-            if r.auto { " · auto" } else { "" }
         ),
-        None => "Not tracking".into(),
+        (None, Some(left), _) => format!(
+            "Away since {}: tracking resumes when you're back",
+            fmt_local_hm(left)
+        ),
+        (None, None, Some(until)) => format!(
+            "Paused until {} (private time)",
+            until.with_timezone(&chrono::Local).format("%a %H:%M")
+        ),
+        (None, None, None) if s.signed_in && !enabled => "Not tracking: finish setting up".into(),
+        (None, None, None) if s.signed_in => "Waiting for you to start working".into(),
+        _ => "Not signed in".into(),
     };
     let mut menu = MenuBuilder::new(app)
         .item(
@@ -317,74 +321,33 @@ fn refresh_tray(app: &AppHandle) -> tauri::Result<()> {
                 .enabled(false)
                 .build(app)?,
         )
-        .item(
-            &MenuItemBuilder::with_id("stop", "Stop timer")
-                .enabled(s.running.is_some())
-                .build(app)?,
-        )
         .separator();
     if s.signed_in {
-        for (i, it) in s.recent.iter().enumerate() {
-            menu = menu.text(format!("recent:{i}"), label(it));
+        if !enabled {
+            menu = menu.text("auto-settings", "Set up automatic tracking…");
         }
-        if !s.recent.is_empty() {
-            menu = menu.separator();
-        }
-        menu = menu.item(
-            &MenuItemBuilder::with_id("switch", "Quick switch…")
-                .accelerator("CmdOrCtrl+Shift+T")
-                .build(app)?,
-        );
         menu = menu
             .text("review", "Review today…")
             .text("activity", "Activity & screenshots…");
-        let (enabled, paused) = {
-            let a = st.auto.lock().unwrap();
-            (
-                a.enabled,
-                a.paused_until.is_some_and(|t| t > chrono::Utc::now()),
-            )
-        };
-        let mut sub = SubmenuBuilder::new(app, "Auto-tracking");
-        sub = sub.item(
-            &MenuItemBuilder::with_id("auto-status", auto::status(&st))
-                .enabled(false)
-                .build(app)?,
-        );
-        if enabled && paused {
-            sub = sub.text("auto-resume", "Resume auto-tracking");
-        } else if enabled {
-            sub = sub
-                .text("pause:30", "Pause 30 minutes (private)")
-                .text("pause:60", "Pause 1 hour (private)")
-                .text("pause:day", "Pause until midnight (private)");
-        }
-        sub = sub.separator().text(
-            "auto-settings",
-            if enabled {
-                "Settings…"
-            } else {
-                "Set up auto-tracking…"
-            },
-        );
-        menu = menu.item(&sub.build()?);
-    }
-    if let Some(a) = st.away.lock().unwrap().as_ref() {
-        let left = fmt_local_hm(&a.start);
-        menu = match a.end {
-            None => menu.item(
-                &MenuItemBuilder::with_id("away", format!("Stopped at {left}: you were away"))
+        if enabled {
+            let mut sub = SubmenuBuilder::new(app, "Pause tracking");
+            sub = sub.item(
+                &MenuItemBuilder::with_id("auto-status", auto::status(&st))
                     .enabled(false)
                     .build(app)?,
-            ),
-            Some(_) => menu.text(
-                "away",
-                format!(
-                    "Away since {left} ({} min) — Resume / Count / Assign…",
-                    a.minutes
-                ),
-            ),
-        };
+            );
+            if paused_until.is_some() {
+                sub = sub.text("auto-resume", "Resume tracking now");
+            } else {
+                sub = sub
+                    .text("pause:30", "Pause 30 minutes (private)")
+                    .text("pause:60", "Pause 1 hour (private)")
+                    .text("pause:day", "Pause until midnight (private)");
+            }
+            menu = menu
+                .item(&sub.build()?)
+                .text("auto-settings", "How tracking works…");
+        }
     }
     if let Some(err) = &s.error {
         menu = menu.item(
@@ -418,12 +381,7 @@ fn refresh_tray(app: &AppHandle) -> tauri::Result<()> {
 
 fn handle_menu(app: &AppHandle, id: &str) {
     match id {
-        "stop" => {
-            let _ = stop_timer(app.clone());
-        }
-        "switch" => open_window(app, SWITCHER),
         "signin" => open_window(app, LOGIN),
-        "away" => idle::show_prompt(app),
         "review" => open_review_tab(app, "log"),
         "activity" => open_review_tab(app, "activity"),
         "auto-settings" => open_window(app, AUTO),
@@ -445,17 +403,7 @@ fn handle_menu(app: &AppHandle, id: &str) {
             let _ = std::process::Command::new("explorer").arg(&d).spawn();
         }
         "quit" => quit(app),
-        id => {
-            if let Some(i) = id
-                .strip_prefix("recent:")
-                .and_then(|i| i.parse::<usize>().ok())
-            {
-                let st = app.state::<AppState>();
-                if let Some(it) = recent(&st).get(i).cloned() {
-                    let _ = start_timer(app.clone(), it.project_id, it.task_id, String::new());
-                }
-            }
-        }
+        _ => {}
     }
 }
 
@@ -463,6 +411,17 @@ fn handle_menu(app: &AppHandle, id: &str) {
 /// Opens the day review on a tab: "log" (time blocks) or "activity" (screenshots and
 /// classifications, one row per check).
 fn open_review_tab(app: &AppHandle, tab: &str) {
+    let st = app.state::<AppState>();
+    if st.cfg.lock().unwrap().is_none() {
+        return open_window(app, LOGIN);
+    }
+    // The person is looking: fresh projects, keywords and relabelled review blocks.
+    let age = chrono::Utc::now().timestamp() - st.catalog.lock().unwrap().fetched_at;
+    if age > CATALOG_MAX_AGE_SECS {
+        st.want_refresh.store(true, SeqCst);
+        st.kick.notify_one();
+    }
+    st.auto_kick.notify_one();
     if app.get_webview_window(review::REVIEW).is_some() {
         let _ = app.emit("review-tab", tab);
     }
@@ -474,17 +433,6 @@ fn open_window(app: &AppHandle, label: &str) {
 }
 
 fn open_window_at(app: &AppHandle, label: &str, hash: &str) {
-    if label == SWITCHER {
-        let st = app.state::<AppState>();
-        let age = chrono::Utc::now().timestamp() - st.catalog.lock().unwrap().fetched_at;
-        if age > CATALOG_MAX_AGE_SECS {
-            st.want_refresh.store(true, SeqCst);
-            st.kick.notify_one();
-        }
-        if st.cfg.lock().unwrap().is_none() {
-            return open_window_at(app, LOGIN, "");
-        }
-    }
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.show();
         let _ = w.set_focus();
@@ -535,61 +483,7 @@ fn changed(app: &AppHandle) {
 
 #[tauri::command]
 fn get_state(st: State<AppState>) -> UiState {
-    ui_state(&st, true)
-}
-
-#[tauri::command]
-fn start_timer(
-    app: AppHandle,
-    project_id: String,
-    task_id: Option<String>,
-    description: String,
-) -> Result<(), String> {
-    let st = app.state::<AppState>();
-    let billable = {
-        let cat = st.catalog.lock().unwrap();
-        if cat.item(&project_id, task_id.as_deref()).is_none()
-            || task_id
-                .as_ref()
-                .is_some_and(|t| !cat.tasks.iter().any(|x| &x.id == t))
-        {
-            return Err("Unknown project or task; refresh and try again".into());
-        }
-        cat.projects
-            .iter()
-            .find(|p| p.id == project_id)
-            .is_some_and(|p| p.is_billable)
-    };
-    let description = input::description(&description);
-    db::start(
-        &mut st.db.lock().unwrap(),
-        &db::NewEntry::manual(&project_id, task_id.as_deref(), &description, billable),
-        &now(),
-    )
-    .map_err(|e| e.to_string())?;
-    auto::manual_action(&st);
-    changed(&app);
-    Ok(())
-}
-
-#[tauri::command]
-fn stop_timer(app: AppHandle) -> Result<(), String> {
-    let st = app.state::<AppState>();
-    db::stop(&mut st.db.lock().unwrap(), &now()).map_err(|e| e.to_string())?;
-    auto::manual_action(&st);
-    changed(&app);
-    Ok(())
-}
-
-#[tauri::command]
-fn set_description(app: AppHandle, description: String) -> Result<(), String> {
-    db::set_running_description(
-        &app.state::<AppState>().db.lock().unwrap(),
-        &input::description(&description),
-    )
-    .map_err(|e| e.to_string())?;
-    changed(&app);
-    Ok(())
+    ui_state(&st)
 }
 
 /// Restarts the app (macOS applies a new Screen Recording permission only after that).
@@ -598,7 +492,7 @@ fn restart_app(app: AppHandle) {
     app.restart();
 }
 
-/// Opens the end-of-day review (from the reminder or the switcher).
+/// Opens the end-of-day review (from the reminder).
 #[tauri::command]
 fn open_review(app: AppHandle) {
     open_review_tab(&app, "log");
@@ -832,6 +726,8 @@ async fn pull(app: &AppHandle, api: &Api<'_>, cfg: &Config) -> Result<(), ApiErr
         let _ = db::prune(&db, &since);
     }
     *st.catalog.lock().unwrap() = catalog;
+    // New projects may explain "Needs review" blocks whose keywords pointed nowhere yet.
+    st.relabel_due.store(true, SeqCst);
     Ok(())
 }
 
@@ -1088,15 +984,33 @@ fn load_config(db: &Connection, session: Option<&oauth::Session>) -> Option<Conf
     })
 }
 
+/// What opening the app again (Dock, Start menu, a second launch) shows: the sign-in while
+/// signed out, the setup while auto-tracking is not on yet, otherwise the day review.
+fn open_main(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if st.cfg.lock().unwrap().is_none() {
+        open_window(app, LOGIN)
+    } else if !st.auto.lock().unwrap().enabled {
+        open_window(app, AUTO)
+    } else {
+        open_review_tab(app, "log")
+    }
+}
+
+/// Sent with every request, so the servers can tell app versions apart (support, and old
+/// versions that need an update).
+fn user_agent() -> String {
+    format!(
+        "TimePilot/{} ({})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS
+    )
+}
+
+pub use ocr::{HELPER_ARG as OCR_HELPER_ARG, helper_main as ocr_helper_main};
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let mods = if cfg!(target_os = "macos") {
-        Modifiers::SUPER
-    } else {
-        Modifiers::CONTROL
-    };
-    let hotkey = Shortcut::new(Some(mods | Modifiers::SHIFT), Code::KeyT);
-
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             // `open -a "Time Pilot" --args --review` (or `--activity`) opens the day review.
@@ -1105,33 +1019,19 @@ pub fn run() {
             } else if args.iter().any(|a| a == "--review") {
                 open_review_tab(app, "log")
             } else {
-                open_window(app, SWITCHER)
+                open_main(app)
             }
         }))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _, ev| {
-                    if ev.state() == ShortcutState::Pressed {
-                        open_window(app, SWITCHER);
-                    }
-                })
-                .build(),
-        )
         .invoke_handler(tauri::generate_handler![
             get_state,
-            start_timer,
-            stop_timer,
-            set_description,
             sign_in,
             choose_organization,
             cancel_sign_in,
             sign_out,
-            idle::get_away,
-            idle::resolve_away,
             auto::get_auto,
             auto::load_auto,
             auto::set_auto,
@@ -1147,6 +1047,7 @@ pub fn run() {
             review::split_entry,
             review::get_capture,
             review::delete_capture,
+            review::fill_gap,
             open_review,
             restart_app
         ])
@@ -1188,6 +1089,7 @@ pub fn run() {
                 db: Mutex::new(conn),
                 http: reqwest::Client::builder()
                     .timeout(Duration::from_secs(20))
+                    .user_agent(user_agent())
                     .build()?,
                 cfg: Mutex::new(cfg),
                 catalog: Mutex::new(catalog),
@@ -1200,6 +1102,7 @@ pub fn run() {
                 policy: Mutex::new(policy),
                 hints: Mutex::new(hints),
                 auto_kick: Notify::new(),
+                relabel_due: AtomicBool::new(true),
                 data_dir: dir.clone(),
                 session: Mutex::new(session),
                 signin_cancel: std::sync::Arc::new(AtomicBool::new(false)),
@@ -1221,9 +1124,6 @@ pub fn run() {
             // A timer left running by a crash, power loss or forced shutdown.
             idle::recover_after_restart(app.handle());
 
-            if let Err(e) = app.global_shortcut().register(hotkey) {
-                log::warn!("hotkey not registered: {e}");
-            }
             #[cfg(not(debug_assertions))]
             {
                 use tauri_plugin_autostart::ManagerExt;

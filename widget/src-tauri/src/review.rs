@@ -271,6 +271,46 @@ pub fn split_entry(app: AppHandle, local_id: String, at: String) -> Result<Strin
     Ok(id)
 }
 
+/// A gap in the day (time away, the app closed) was work after all, a meeting away from
+/// the desk say: it becomes a block of `project_id` (W6 "Keep / Assign", in the review now
+/// that tracking resumes by itself). Never overlaps: it ends where the next block starts.
+#[tauri::command]
+pub fn fill_gap(
+    app: AppHandle,
+    start: String,
+    end: String,
+    project_id: String,
+    task_id: Option<String>,
+) -> Result<(), String> {
+    let (start, end) = (review_time(&start)?, review_time(&end)?);
+    if end <= start {
+        return Err("The end must be after the start".into());
+    }
+    let st = app.state::<AppState>();
+    let billable = {
+        let cat = st.catalog.lock().unwrap();
+        let project = cat
+            .projects
+            .iter()
+            .find(|x| x.id == project_id && !x.is_archived)
+            .ok_or("Unknown project; refresh and try again")?;
+        if task_id.as_ref().is_some_and(|t| {
+            !cat.tasks
+                .iter()
+                .any(|x| &x.id == t && x.project_id == project_id)
+        }) {
+            return Err("Unknown task for this project".into());
+        }
+        project.is_billable
+    };
+    let entry = db::NewEntry::manual(&project_id, task_id.as_deref(), "", billable);
+    db::add_finished(&mut st.db.lock().unwrap(), &entry, &start, &end)
+        .map_err(|e| e.to_string())?
+        .ok_or("That time is already tracked")?;
+    changed(&app);
+    Ok(())
+}
+
 /// The full screenshot, as a data URL for the viewer.
 #[tauri::command]
 pub fn get_capture(st: State<AppState>, id: String) -> Result<String, String> {

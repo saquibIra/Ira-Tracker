@@ -13,8 +13,6 @@ export interface UiState {
   signed_in: boolean;
   base_url: string | null;
   running: { item: Item | null; description: string; start: string; auto: boolean } | null;
-  recent: Item[];
-  items: Item[];
   pending: number;
   offline: boolean;
   error: string | null;
@@ -31,7 +29,6 @@ export interface AutoView {
   capture_minutes: number;
   excluded: string[];
   keep_days: number;
-  pin_minutes: number;
   /** The AI the server asks ("gemini", "anthropic"); empty until the server was reached. */
   ai_provider: string;
   /** The server asks for the activity level (share of time with keyboard or mouse use). */
@@ -106,26 +103,6 @@ export const bakedServer = (configured: string | undefined): string =>
   (configured ?? "").trim().replace(/\/+$/, "");
 
 /** A timer stopped because the person left (W6/W7), waiting for their decision. */
-export interface Away {
-  /** When they left: the stopped timer's end. */
-  start: string;
-  /** When they came back; null while still away. */
-  end: string | null;
-  minutes: number;
-  entry: string;
-  label: string;
-}
-
-/** The away prompt's two lines, as plain text. */
-export function awayLines(a: Away, now: string = new Date().toISOString()): { head: string; detail: string } {
-  const back = a.end ?? now;
-  const what = a.label === "No project" ? "The timer" : a.label;
-  return {
-    head: `You were away for ${duration(a.minutes * 60)}`,
-    detail: `${hhmm(a.start)}–${hhmm(back)} · ${what} stopped at ${hhmm(a.start)}, so this time does not count yet.`,
-  };
-}
-
 /** "82% active" for a time block, or "" before a minute was measured. */
 export const activityText = (pct: number | null | undefined): string =>
   pct === null || pct === undefined ? "" : `${Math.max(0, Math.min(100, Math.round(pct)))}% active`;
@@ -265,6 +242,8 @@ export function decidedBy(c: CaptureView): string {
       return c.confidence == null ? "AI" : `AI · ${Math.round(c.confidence * 100)}% sure`;
     case "keywords":
       return "project keywords";
+    case "screen":
+      return "project keywords on screen";
     case "cache":
       return "learned earlier";
     case "pending":

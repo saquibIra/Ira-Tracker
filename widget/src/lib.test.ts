@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   activityText,
   afterTurnOn,
-  awayLines,
-  hhmm,
   atLocalTime,
   capturesIn,
   dayRows,
@@ -209,6 +207,7 @@ describe("screenshot labels", () => {
   it("explains how the project was decided", () => {
     expect(decidedBy(shot("t", "A", { source: "ai", confidence: 0.923 }))).toBe("AI · 92% sure");
     expect(decidedBy(shot("t", "A"))).toBe("project keywords");
+    expect(decidedBy(shot("t", "A", { source: "screen" }))).toBe("project keywords on screen");
     expect(plural(1, "minute")).toBe("1 minute");
     expect(plural(5, "minute")).toBe("5 minutes");
   });
@@ -261,29 +260,6 @@ describe("versionLabel", () => {
     expect(versionLabel(undefined)).toBe("");
     expect(versionLabel("")).toBe("");
     expect(versionLabel("<b>1</b>")).toBe("");
-  });
-});
-
-describe("awayLines", () => {
-  const away = {
-    start: "2026-12-05T10:42:00Z",
-    end: "2026-12-05T13:05:00Z",
-    minutes: 143,
-    entry: "x",
-    label: "POS Revamp",
-  };
-  it("says how long, when, and that the time does not count yet", () => {
-    const l = awayLines(away);
-    expect(l.head).toBe("You were away for 2h 23m");
-    expect(l.detail).toBe(
-      `${hhmm(away.start)}–${hhmm(away.end)} · POS Revamp stopped at ${hhmm(away.start)}, so this time does not count yet.`,
-    );
-  });
-  it("talks about 'the timer' for a block without project and uses now while still away", () => {
-    const now = "2026-12-05T11:00:00Z";
-    const l = awayLines({ ...away, end: null, label: "No project", minutes: 18 }, now);
-    expect(l.head).toBe("You were away for 18m");
-    expect(l.detail.startsWith(`${hhmm(away.start)}–${hhmm(now)} · The timer stopped`)).toBe(true);
   });
 });
 

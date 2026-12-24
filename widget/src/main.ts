@@ -2,17 +2,14 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { LogicalSize } from "@tauri-apps/api/dpi";
 import {
   type AutoView,
-  type Away,
   type CaptureView,
   type DayView,
   type EntryView,
   type Item,
   type Membership,
   type SignInOutcome,
-  type UiState,
   atLocalTime,
   capturesIn,
   dayRows,
@@ -20,11 +17,9 @@ import {
   afterTurnOn,
   aiName,
   activityText,
-  awayLines,
   bakedServer,
   defaultServer,
   duration,
-  elapsed,
   esc,
   hhmm,
   itemHtml,
@@ -51,117 +46,42 @@ function showVersion(): void {
     .catch(() => {});
 }
 
-// ---------- idle prompt (W6/W7) ----------
-
-async function renderIdle() {
-  const away = await invoke<Away | null>("get_away");
-  if (!away) {
-    win.close();
-    return;
-  }
-  const lines = awayLines(away);
-  app.innerHTML = `
-    <div class="idle">
-      <div class="idle-head">
-        <b>${esc(lines.head)}</b>
-        <span class="muted">${esc(lines.detail)}</span>
-      </div>
-      <div class="idle-actions">
-        <button data-a="resume" title="Continue from when you came back; the away time does not count">Resume</button>
-        <button data-a="count" title="The away time counts after all, then the timer continues">Count it</button>
-        <button data-a="assign" title="Put the away time on another project (a meeting, say)">Assign…</button>
-        <button data-a="dismiss" title="Leave the timer stopped">Stay stopped</button>
-      </div>
-      <div id="assign" class="assign" hidden>
-        <input id="aq" class="search" placeholder="Assign away time to…" autocomplete="off" spellcheck="false" />
-        <ul id="alist" class="list"></ul>
-      </div>
-      <p id="err" class="error"></p>
-    </div>`;
-
-  const resolve = async (action: string, item?: Item) => {
-    try {
-      await invoke("resolve_away", {
-        action,
-        projectId: item?.project_id ?? null,
-        taskId: item?.task_id ?? null,
-      });
-    } catch (ex) {
-      document.getElementById("err")!.textContent = String(ex);
-    }
-  };
-
-  let items: Item[] = [];
-  let shown: Item[] = [];
-  let sel = 0;
-  const aq = document.getElementById("aq") as HTMLInputElement;
-  const list = document.getElementById("alist")!;
-  const render = () => {
-    shown = (aq.value.trim() ? search(aq.value.trim(), items) : items).slice(0, 30);
-    sel = Math.min(sel, Math.max(shown.length - 1, 0));
-    list.innerHTML = shown.map((i, idx) => itemHtml(i, idx, idx === sel)).join("");
-    list.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
-    list.querySelectorAll<HTMLLIElement>("li.item").forEach((li) =>
-      li.addEventListener("click", () => resolve("assign", shown[Number(li.dataset.idx)])),
-    );
-  };
-  aq.addEventListener("input", () => {
-    sel = 0;
-    render();
-  });
-  aq.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown") sel = Math.min(sel + 1, shown.length - 1);
-    else if (e.key === "ArrowUp") sel = Math.max(sel - 1, 0);
-    else if (e.key === "Enter" && shown[sel]) return resolve("assign", shown[sel]);
-    else return;
-    e.preventDefault();
-    render();
-  });
-
-  app.querySelectorAll<HTMLButtonElement>(".idle-actions button").forEach((b) =>
-    b.addEventListener("click", async () => {
-      if (b.dataset.a !== "assign") return resolve(b.dataset.a!);
-      const st = await invoke<UiState>("get_state");
-      items = st.items;
-      document.getElementById("assign")!.hidden = false;
-      await win.setSize(new LogicalSize(420, 440));
-      render();
-      aq.focus();
-    }),
-  );
-}
-
 // ---------- auto-tracking settings and consent ----------
 
 async function renderAuto() {
   let v = await invoke<AutoView>("get_auto");
   app.innerHTML = `
     <div class="page">
-      <h1>Auto-tracking</h1>
-      <p>Time Pilot can log your time to the right project by itself, so you no longer
-        switch timers by hand. Please read how it works before you turn it on.</p>
+      <h1>Automatic time tracking</h1>
+      <p>Time Pilot logs your working time by itself: it starts when you use the computer,
+        follows the project you work on and stops when you are away. There is nothing to start
+        or stop. Please read how it works before you agree.</p>
       <ul class="facts">
         <li><b>What it looks at.</b> Every 20 seconds, the name and title of the window in
           front (for example "Code — mmcg-platform"). This stays on your computer.</li>
         <li><b>Screenshots.</b> <span id="shots"></span></li>
-        <li><b>AI.</b> When the window title is not enough, that screenshot and the title go
-          to Time Pilot's server, which asks <span id="ai"></span> which of your projects it is. The
-          server does not keep the screenshot.</li>
-        <li><b>What goes to solidtime.</b> Only the project, the times and a short note such
-          as "Fixing invoice export".</li>
+        <li><b>Project keywords.</b> Your admin's keywords (a repository, a customer, a site) are
+          looked for in the window title and in the text of that screenshot. The text is read on
+          this computer, only for this, and is never kept or sent.</li>
+        <li><b>AI.</b> When neither is enough, that screenshot and the title go to Time Pilot's
+          server, which asks <span id="ai"></span> which of your projects it is. The server does
+          not keep the screenshot.</li>
+        <li><b>What goes to your timesheet.</b> Only the project, the times and a short note
+          such as "Fixing invoice export".</li>
         <li><b>When you're away.</b> After <span id="away"></span> without keyboard or mouse use
-          (an hour during a video call), or when the computer sleeps, the timer stops at the
-          moment you left. When you're back you choose: resume, count the time, or assign it
-          to another project. Quitting Time Pilot stops the timer too.</li>
+          (an hour during a video call), or when the computer sleeps, tracking stops at the
+          moment you left, and it starts again by itself when you're back. Your admins see how
+          long you were away between your first and last tracked minute of a day. Quitting Time
+          Pilot stops tracking too.</li>
         <li id="activity-li"><b>Activity level.</b> For each block of time, the share with
           keyboard or mouse use (for example 82%). Which keys you press, what you type and where
           the mouse is are never recorded. You see it in your day review; your organization's
           admins see it per day.</li>
         <li><b>Never captured.</b> What you type; <span id="excluded"></span>; nothing while paused, away or locked.</li>
-        <li><b>You stay in control.</b> Pick a project by hand at any time (auto-tracking
-          then follows you for <span id="pin"></span>), pause it for private time from the tray
-          menu, and in the end-of-day review fix projects and times, split blocks and delete
-          screenshots before you submit.</li>
+        <li><b>You stay in control.</b> Pause tracking for private time from the tray menu. In
+          the end-of-day review you fix projects and times, add time away from the computer that
+          was work (a meeting, say), split blocks and delete screenshots before you submit. To
+          stop automatic tracking altogether, sign out.</li>
       </ul>
       <div class="perm" id="perm"></div>
       <p class="status">Status: <b id="status"></b></p>
@@ -169,15 +89,13 @@ async function renderAuto() {
       <p id="err" class="error"></p>
       <div class="actions">
         <span class="app-version"></span>
-        <button id="off" class="secondary">Turn off</button>
-        <button id="on" class="primary">I agree, turn on auto-tracking</button>
+        <button id="on" class="primary">I agree, start automatic tracking</button>
       </div>
     </div>`;
   showVersion();
   const err = document.getElementById("err")!;
   const msg = document.getElementById("msg")!;
   const on = document.getElementById("on") as HTMLButtonElement;
-  const off = document.getElementById("off") as HTMLButtonElement;
 
   const paint = () => {
     const every = v.capture_minutes === 1 ? "minute" : plural(v.capture_minutes, "minute");
@@ -185,7 +103,6 @@ async function renderAuto() {
       v.keep_days > 0
         ? `While tracking, once every ${every}, a small grayscale picture of the screen you are working on. It is kept only on this computer for ${plural(v.keep_days, "day")} so you can check your day in the review (you can delete any of them), then removed automatically.`
         : `Only when the window title is not enough, at most once every ${every}. Screenshots are not kept.`;
-    document.getElementById("pin")!.textContent = plural(v.pin_minutes, "minute");
     document.getElementById("away")!.textContent = plural(v.away_minutes, "minute");
     document.getElementById("activity-li")!.hidden = !v.activity_level;
     document.getElementById("ai")!.textContent = aiName(v.ai_provider);
@@ -194,8 +111,7 @@ async function renderAuto() {
       : "nothing is excluded by your admin";
     document.getElementById("status")!.textContent = v.status;
     // Nothing to edit here once it is on, so the main button just closes the window.
-    on.textContent = v.enabled ? "Done" : "I agree, turn on auto-tracking";
-    off.hidden = !v.enabled;
+    on.textContent = v.enabled ? "Done" : "I agree, start automatic tracking";
     const perm = document.getElementById("perm")!;
     if (v.permission === "granted") {
       perm.innerHTML = `<span>Screen Recording permission: <b>allowed</b></span>`;
@@ -227,7 +143,7 @@ async function renderAuto() {
   // Confirms what happened, then closes the window (it is destroyed on close).
   const confirmAndClose = (text: string) => {
     msg.textContent = text;
-    on.disabled = off.disabled = true;
+    on.disabled = true;
     setTimeout(() => win.close(), 1200);
   };
   on.addEventListener("click", async () => {
@@ -248,16 +164,6 @@ async function renderAuto() {
     }
     on.disabled = false;
   });
-  off.addEventListener("click", async () => {
-    err.textContent = msg.textContent = "";
-    try {
-      v = await invoke<AutoView>("set_auto", { enabled: false });
-      paint();
-      confirmAndClose("Auto-tracking is off.");
-    } catch (ex) {
-      err.textContent = String(ex);
-    }
-  });
   listen("state-changed", async () => {
     v = await invoke<AutoView>("get_auto");
     paint();
@@ -271,6 +177,7 @@ async function renderReview() {
   let day: DayView;
   let busy = false; // an editor, the picker or the viewer is open: don't repaint under the user
   let picking: string | null = null;
+  let pickingGap: { start: string; end: string } | null = null;
   let shown: Item[] = [];
   let sel = 0;
   let viewing = -1;
@@ -428,7 +335,10 @@ async function renderReview() {
       ? rows
           .map((r) => {
             if (r.kind === "gap") {
-              return `<li class="gap">${hhmm(r.start)}–${hhmm(r.end)} · ${duration(r.secs)} not tracked</li>`;
+              return `<li class="gap" data-start="${esc(r.start)}" data-end="${esc(r.end)}">
+                ${hhmm(r.start)}–${hhmm(r.end)} · ${duration(r.secs)} not tracked (away)
+                <button class="link-btn addwork" title="This was work (a meeting away from the desk, say): add it to a project">Add as work…</button>
+              </li>`;
             }
             const e = r.entry;
             const name = e.item ? esc(label(e.item)) : "Needs review: choose a project";
@@ -495,6 +405,12 @@ async function renderReview() {
       li.querySelectorAll<HTMLButtonElement>(".shot").forEach((b) =>
         b.addEventListener("click", () => openViewer(day.captures.findIndex((c) => c.id === b.dataset.cap))),
       );
+    });
+
+    rowsEl.querySelectorAll<HTMLLIElement>("li.gap").forEach((li) => {
+      const start = li.dataset.start!;
+      const end = li.dataset.end!;
+      li.querySelector(".addwork")!.addEventListener("click", () => openGapPicker(start, end));
     });
 
     const note = document.getElementById("note")!;
@@ -668,6 +584,7 @@ async function renderReview() {
   };
   const openPicker = (id: string, title = "Project for this block") => {
     picking = id;
+    pickingGap = null;
     busy = true;
     picker.hidden = false;
     document.getElementById("ptitle")!.textContent = title;
@@ -676,16 +593,27 @@ async function renderReview() {
     renderPick();
     pq.focus();
   };
+  // Time away that was work: the gap becomes a block of the chosen project.
+  const openGapPicker = (start: string, end: string) => {
+    openPicker("", `Add ${hhmm(start)}–${hhmm(end)} as work on…`);
+    pickingGap = { start, end };
+  };
   const closePicker = () => {
     picking = null;
+    pickingGap = null;
     picker.hidden = true;
     busy = false;
   };
   const choose = async (i: Item | undefined) => {
-    if (!i || !picking) return;
+    if (!i || picking === null) return;
     const id = picking;
+    const gap = pickingGap;
     closePicker();
-    await call("update_entry", { localId: id, projectId: i.project_id, taskId: i.task_id, description: null });
+    if (gap) {
+      await call("fill_gap", { start: gap.start, end: gap.end, projectId: i.project_id, taskId: i.task_id });
+    } else {
+      await call("update_entry", { localId: id, projectId: i.project_id, taskId: i.task_id, description: null });
+    }
     await load();
   };
   pq.addEventListener("input", () => {
@@ -859,163 +787,9 @@ function renderLogin() {
   go.focus();
 }
 
-// ---------- quick switcher ----------
-
-let state: UiState;
-let results: Item[] = [];
-let selected = 0;
-
-function renderSwitcher() {
-  app.innerHTML = `
-    <div class="switcher">
-      <div id="running" class="running"></div>
-      <input id="q" class="search" placeholder="Switch to project or task…" autocomplete="off" spellcheck="false" />
-      <ul id="list" class="list"></ul>
-      <input id="desc" class="desc" placeholder="What are you working on? (optional)" maxlength="500" autocomplete="off" />
-      <div class="hints">
-        <span><kbd>↑↓</kbd> select</span><span><kbd>↵</kbd> start</span>
-        <span><kbd>Tab</kbd> description</span><span><kbd>Esc</kbd> close</span>
-        <span id="sync" class="sync"></span>
-        <span class="app-version"></span>
-      </div>
-    </div>`;
-  showVersion();
-
-  const q = document.getElementById("q") as HTMLInputElement;
-  const desc = document.getElementById("desc") as HTMLInputElement;
-
-  q.addEventListener("input", () => {
-    selected = 0;
-    renderList();
-  });
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "ArrowDown") {
-      selected = Math.min(selected + 1, results.length - 1);
-      renderList();
-      e.preventDefault();
-    } else if (e.key === "ArrowUp") {
-      selected = Math.max(selected - 1, 0);
-      renderList();
-      e.preventDefault();
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      startSelected();
-    }
-  };
-  q.addEventListener("keydown", onKey);
-  desc.addEventListener("keydown", onKey);
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") win.close();
-  });
-  window.addEventListener("blur", () => win.close());
-
-  refresh().then(() => q.focus());
-  listen("state-changed", refresh);
-  setInterval(renderRunning, 1000);
-}
-
-async function refresh() {
-  state = await invoke<UiState>("get_state");
-  renderRunning();
-  renderList();
-}
-
-function renderRunning() {
-  const el = document.getElementById("running");
-  if (!el || !state) return;
-  const sync = document.getElementById("sync")!;
-  sync.textContent = state.offline
-    ? `offline · ${state.pending} queued`
-    : state.pending
-      ? `${state.pending} syncing`
-      : "";
-  if (state.error) sync.textContent = `⚠ ${state.error}`;
-
-  const r = state.running;
-  if (!r) {
-    el.innerHTML = `<span class="muted">Not tracking</span>`;
-    el.dataset.start = "";
-    return;
-  }
-  if (el.dataset.start === r.start) {
-    el.querySelector(".clock")!.textContent = elapsed(r.start);
-    return;
-  }
-  el.dataset.start = r.start;
-  const name = r.item ? label(r.item) : "Needs review";
-  el.innerHTML = `
-    <span class="dot" style="background:${safeColor(r.item?.color)}"></span>
-    <div class="grow">
-      <div class="name">${esc(name)}${r.auto ? ` <span class="tag">auto</span>` : ""}</div>
-      <input id="rdesc" class="rdesc" placeholder="Add description…" maxlength="500" value="${esc(r.description)}" />
-    </div>
-    <span class="clock">${elapsed(r.start)}</span>
-    <button id="stop" class="stop" title="Stop timer">■</button>`;
-  const rdesc = document.getElementById("rdesc") as HTMLInputElement;
-  const save = () => {
-    if (rdesc.value !== r.description) invoke("set_description", { description: rdesc.value });
-  };
-  rdesc.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.stopPropagation();
-      save();
-      (document.getElementById("q") as HTMLInputElement).focus();
-    }
-  });
-  rdesc.addEventListener("blur", save);
-  document.getElementById("stop")!.addEventListener("click", async () => {
-    await invoke("stop_timer");
-    win.close();
-  });
-}
-
-function renderList() {
-  const list = document.getElementById("list");
-  if (!list || !state) return;
-  const query = (document.getElementById("q") as HTMLInputElement).value.trim();
-  if (!query) {
-    const recentKeys = new Set(state.recent.map((i) => i.project_id + i.task_id));
-    results = [...state.recent, ...state.items.filter((i) => !recentKeys.has(i.project_id + i.task_id))];
-  } else {
-    results = search(query, state.items);
-  }
-  results = results.slice(0, 50);
-  selected = Math.min(selected, Math.max(results.length - 1, 0));
-  const recentCount = query ? 0 : state.recent.length;
-  list.innerHTML = results.length
-    ? results
-        .map(
-          (i, idx) => `
-        ${idx === 0 && recentCount ? `<li class="section">Recent</li>` : ""}
-        ${idx === recentCount && recentCount && !query ? `<li class="section">All projects</li>` : ""}
-        ${itemHtml(i, idx, idx === selected)}`,
-        )
-        .join("")
-    : `<li class="empty">No matching project or task</li>`;
-  list.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
-  list.querySelectorAll<HTMLLIElement>("li.item").forEach((li) =>
-    li.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      selected = Number(li.dataset.idx);
-      startSelected();
-    }),
-  );
-}
-
-async function startSelected() {
-  const item = results[selected];
-  if (!item) return;
-  await invoke("start_timer", {
-    projectId: item.project_id,
-    taskId: item.task_id,
-    description: (document.getElementById("desc") as HTMLInputElement).value,
-  });
-  win.close();
-}
-
+// Windows: sign-in, automatic tracking setup, day review, review reminder. Tracking itself
+// is automatic (no switcher, no start/stop, no away prompt since 0.3.6).
 if (win.label === "login") renderLogin();
-else if (win.label === "idle") renderIdle();
 else if (win.label === "auto") renderAuto();
 else if (win.label === "review") renderReview();
 else if (win.label === "nudge") renderNudge();
-else renderSwitcher();

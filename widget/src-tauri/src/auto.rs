@@ -3,15 +3,23 @@
 //! Cheap signals first, screenshots last. Every 20 s while active we read the front
 //! app and window title (local). The project comes from, in order:
 //! 1. the learned cache (earlier AI answers for this window, the user's corrections),
-//! 2. the admin's project keywords (repo names, ticket prefixes, customer names),
-//! 3. only if both fail, and at most once per capture interval: a small grayscale
-//!    screenshot sent to the Autotrack service, which asks the AI (Gemini or Claude, set
-//!    on the server) and also gives it the keywords. The image is not stored there.
+//! 2. the admin's project keywords (repo names, ticket prefixes, customer names) in the
+//!    window title,
+//! 3. at most once per capture interval: the same keywords in the text of a small
+//!    screenshot, read on this computer (ocr.rs; the text is never kept or sent),
+//! 4. only if all that fails: the screenshot sent to the Autotrack service, which asks the
+//!    AI (Gemini or Claude, set on the server) and also gives it the keywords. The image is
+//!    not stored there.
 //!
 //! `Engine` turns those observations into timer switches with hysteresis (a new
 //! project must hold for `min_switch_secs`) and backdates each switch to when the work
 //! actually started. Unsure periods become "Needs review" entries (no project) that
 //! the engineer fixes in the end-of-day review.
+//!
+//! Fully automatic since 0.3.6 (no manual start or stop): tracking starts when the person
+//! works and stops when they are away (idle.rs). New keywords reach the app within minutes,
+//! and "Needs review" blocks whose screenshots they now explain are relabelled by
+//! themselves (`plan_relabel`).
 
 use crate::ai::{self, Classification, Hint, Policy};
 use crate::context::{self, Active, Permission};
@@ -25,8 +33,10 @@ use tauri::{AppHandle, Emitter, Manager};
 // 2: screenshots kept on this computer for the review. 3: names the AI provider the
 // server uses (Gemini or Claude) and shows the server's real policy. 4: any time, no work
 // hours. 5: the timer stops when you are away; activity level (share of time with
-// keyboard or mouse use) seen by you and your organization's admins.
-pub const CONSENT_VERSION: &str = "5";
+// keyboard or mouse use) seen by you and your organization's admins. 6: fully automatic
+// (no manual timers), tracking resumes by itself when you are back, away time is visible
+// to your admins.
+pub const CONSENT_VERSION: &str = "6";
 /// Context check interval while auto-tracking (the doc's ≤ 30 s polling budget).
 const TICK_SECS: u64 = 20;
 /// No input for this long: nothing changes on screen, skip the check.
@@ -35,8 +45,21 @@ const IDLE_SKIP_SECS: i64 = 60;
 const AI_CACHE_HOURS: i64 = 4;
 /// The user's own corrections are remembered for this long.
 const USER_CACHE_DAYS: i64 = 30;
-/// Policy and keyword hints are refreshed this often.
-const REFRESH_SECS: i64 = 3600;
+/// Policy and the project catalog are refreshed this often.
+const POLICY_REFRESH_SECS: i64 = 3600;
+/// Keyword hints are checked this often (an ETag request; usually "304 not modified"), so
+/// keywords an admin adds take effect within minutes.
+const HINTS_REFRESH_SECS: i64 = 300;
+/// "Needs review" blocks of this many days back are relabelled when keywords change.
+const RELABEL_DAYS: i64 = 7;
+/// Descriptions auto-tracking gives a block it cannot place; cleared once it has a project.
+const PLACEHOLDER_NOTES: [&str; 5] = [
+    "Activity not recognized yet",
+    "Activity not recognized",
+    "Project unclear",
+    "Chat, email or break",
+    "Private app",
+];
 const LEARNED_MAX_ROWS: i64 = 2000;
 const SEP: char = '\u{1f}';
 
@@ -80,21 +103,79 @@ pub fn is_excluded(app: &str, excluded: &[String]) -> bool {
         .any(|x| !x.trim().is_empty() && a.contains(&x.trim().to_lowercase()))
 }
 
+/// The words of `text`, lower-case, letters and digits only ("Code — survey-port" →
+/// code, survey, port).
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// What a keyword is matched as: its letters and digits only, so "ira_tracker",
+/// "ira-tracker" and "Ira Tracker" are the same keyword. A web address ("https://…" or
+/// "www.…") matches its site, because browsers show page titles, not addresses:
+/// "https://actnable.ai" → "actnable.ai" and "actnable"; with a path, its last part
+/// instead of the bare site name ("github.com/acme/survey-port" → "survey-port").
+pub fn keyword_forms(keyword: &str) -> Vec<String> {
+    let squash = |s: &str| words(s).concat();
+    let lower = keyword.trim().to_lowercase();
+    let address = match lower.split_once("://") {
+        Some((_, rest)) => Some(rest),
+        None => lower.starts_with("www.").then_some(lower.as_str()),
+    };
+    let mut forms = Vec::new();
+    match address {
+        None => forms.push(squash(&lower)),
+        Some(rest) => {
+            let rest = rest.split(['?', '#']).next().unwrap_or_default();
+            let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let host = host.rsplit('@').next().unwrap_or_default(); // user@host
+            let host = host.split(':').next().unwrap_or_default(); // host:port
+            let host = host.strip_prefix("www.").unwrap_or(host);
+            forms.push(squash(host));
+            match path.split('/').rfind(|p| !p.is_empty()) {
+                Some(last) => forms.push(squash(last)),
+                None => {
+                    let labels: Vec<&str> = host.split('.').collect();
+                    if let [.., site, _tld] = labels.as_slice()
+                        && site.chars().count() >= 5
+                    {
+                        forms.push(squash(site));
+                    }
+                }
+            }
+        }
+    }
+    forms.retain(|f| f.chars().count() >= 3);
+    forms.dedup();
+    forms
+}
+
+/// Whether `form` starts at a word of `hay` (it may run across words and end inside one:
+/// "surveyport" is in "survey-port" and "survey portal").
+fn form_in(hay: &[String], form: &str) -> bool {
+    (0..hay.len()).any(|i| {
+        let mut joined = String::new();
+        for w in &hay[i..] {
+            joined.push_str(w);
+            if joined.len() >= form.len() {
+                break;
+            }
+        }
+        joined.starts_with(form)
+    })
+}
+
 /// The one project whose keyword appears in `text` (at a word start), if exactly one does.
 pub fn match_hints<'h>(text: &str, hints: &'h [Hint]) -> Option<&'h str> {
-    let hay = text.to_lowercase();
+    let hay = words(text);
     let mut found: Option<&str> = None;
     for h in hints {
-        let hit = h.keywords.iter().any(|k| {
-            let k = k.trim().to_lowercase();
-            k.chars().count() >= 3
-                && hay.match_indices(&k).any(|(i, _)| {
-                    hay[..i]
-                        .chars()
-                        .next_back()
-                        .is_none_or(|c| !c.is_alphanumeric())
-                })
-        });
+        let hit = h
+            .keywords
+            .iter()
+            .any(|k| keyword_forms(k).iter().any(|f| form_in(&hay, f)));
         if hit {
             match found {
                 Some(p) if p != h.project_id => return None, // ambiguous
@@ -310,6 +391,77 @@ impl Engine {
     }
 }
 
+/// A part of a "Needs review" block and the project its screenshots point to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub from: DateTime<Utc>,
+    pub project: Option<String>,
+}
+
+/// How to relabel a "Needs review" block `[start, end)` from its screenshots, now that they
+/// can be placed (keywords added later, a correction): each screenshot stands for the time
+/// until the next one, the first also for the time before it. Unknown stretches shorter
+/// than `min_unknown` seconds belong to the work next to them (as in `Engine`). None when no
+/// screenshot points to a project.
+pub fn plan_relabel(
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    shots: &[(DateTime<Utc>, Option<String>)],
+    min_unknown: i64,
+) -> Option<Vec<Part>> {
+    let mut inside: Vec<&(DateTime<Utc>, Option<String>)> = shots
+        .iter()
+        .filter(|(t, _)| *t >= start && *t < end)
+        .collect();
+    inside.sort_by_key(|(t, _)| *t);
+    if !inside.iter().any(|(_, p)| p.is_some()) {
+        return None;
+    }
+    let mut parts: Vec<(DateTime<Utc>, DateTime<Utc>, Option<String>)> = Vec::new();
+    let push = |parts: &mut Vec<(DateTime<Utc>, DateTime<Utc>, Option<String>)>,
+                from: DateTime<Utc>,
+                to: DateTime<Utc>,
+                p: Option<String>| {
+        if to <= from {
+            return;
+        }
+        match parts.last_mut() {
+            Some(last) if last.2 == p => last.1 = to,
+            _ => parts.push((from, to, p)),
+        }
+    };
+    for (i, (t, p)) in inside.iter().enumerate() {
+        let from = if i == 0 { start } else { *t };
+        let to = inside.get(i + 1).map_or(end, |(next, _)| *next);
+        push(&mut parts, from, to, p.clone());
+    }
+    loop {
+        let n = parts.len();
+        let Some(i) = parts
+            .iter()
+            .position(|(a, b, p)| n > 1 && p.is_none() && (*b - *a).num_seconds() < min_unknown)
+        else {
+            break;
+        };
+        let (a, b, _) = parts.remove(i);
+        if i < parts.len() {
+            parts[i].0 = a; // into the work that follows
+        } else {
+            parts[i - 1].1 = b; // the last stretch: into the work before it
+        }
+        let merged = std::mem::take(&mut parts);
+        for (a, b, p) in merged {
+            push(&mut parts, a, b, p);
+        }
+    }
+    Some(
+        parts
+            .into_iter()
+            .map(|(from, _, project)| Part { from, project })
+            .collect(),
+    )
+}
+
 // ---------- runtime ----------
 
 /// Auto-tracking settings and live state, kept in `AppState`.
@@ -318,7 +470,6 @@ pub struct AutoState {
     pub enabled: bool,
     pub service: Option<String>,
     pub paused_until: Option<DateTime<Utc>>,
-    pub pinned_until: Option<DateTime<Utc>>,
     pub last_source: Option<&'static str>,
     pub error: Option<String>,
     /// Why the last screenshot failed although permission was granted (shown in the review).
@@ -377,15 +528,14 @@ pub fn status(st: &AppState) -> String {
     if !policy.enabled {
         return "Waiting for the server (AI not configured)".into();
     }
-    if a.pinned_until.is_some_and(|p| p > now) {
-        return "On (following your manual pick for now)".into();
-    }
     if policy.keep_screenshots_days > 0 && context::screen_permission() == Permission::Denied {
         return "On, but no screenshots: allow Screen Recording for Time Pilot".into();
     }
     "On".into()
 }
 
+/// Policy, keyword hints and (through the next sync) the project catalog, so projects
+/// created on the website can be tracked without a restart.
 pub async fn refresh(app: &AppHandle) {
     let st = app.state::<AppState>();
     let Some(cfg) = st.cfg.lock().unwrap().clone() else {
@@ -408,30 +558,65 @@ pub async fn refresh(app: &AppHandle) {
             st.auto.lock().unwrap().error = Some(e.to_string())
         }
     }
-    let etag = db::kv_get(&st.db.lock().unwrap(), "ai_hints_etag");
-    if let Ok(Some((hints, etag))) = svc.hints(etag.as_deref()).await {
-        {
-            let db = st.db.lock().unwrap();
-            if let Ok(s) = serde_json::to_string(&hints) {
-                let _ = db::kv_set(&db, "ai_hints", &s);
-            }
-            match etag {
-                Some(e) => db::kv_set(&db, "ai_hints_etag", &e).ok(),
-                None => db::kv_del(&db, "ai_hints_etag").ok(),
-            };
-        }
-        *st.hints.lock().unwrap() = hints;
-    }
+    refresh_hints(app).await;
+    st.want_refresh
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    st.kick.notify_one();
+    st.relabel_due
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let before = fmt_time(Utc::now() - Span::days(USER_CACHE_DAYS));
     let _ = db::prune_learned(&st.db.lock().unwrap(), &before, LEARNED_MAX_ROWS);
     let keep = st.policy.lock().unwrap().keep_screenshots_days;
     shots::prune(&st, keep);
 }
 
+/// Checks the admin's keyword hints (ETag: "304 not modified" when nothing changed).
+/// Returns whether they changed; then the catalog is refreshed too (keywords are often added
+/// with a new project) and "Needs review" blocks are looked at again.
+pub async fn refresh_hints(app: &AppHandle) -> bool {
+    let st = app.state::<AppState>();
+    let Some(cfg) = st.cfg.lock().unwrap().clone() else {
+        return false;
+    };
+    let Some(base) = st.auto.lock().unwrap().service.clone() else {
+        return false;
+    };
+    let svc = ai::Service::new(&st.http, &base, &cfg.token, &cfg.org);
+    let etag = db::kv_get(&st.db.lock().unwrap(), "ai_hints_etag");
+    let Ok(Some((hints, etag))) = svc.hints(etag.as_deref()).await else {
+        return false;
+    };
+    {
+        let db = st.db.lock().unwrap();
+        if let Ok(s) = serde_json::to_string(&hints) {
+            let _ = db::kv_set(&db, "ai_hints", &s);
+        }
+        match etag {
+            Some(e) => db::kv_set(&db, "ai_hints_etag", &e).ok(),
+            None => db::kv_del(&db, "ai_hints_etag").ok(),
+        };
+    }
+    let changed = *st.hints.lock().unwrap() != hints;
+    *st.hints.lock().unwrap() = hints;
+    if changed {
+        log::info!("keyword hints changed");
+        st.want_refresh
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        st.kick.notify_one();
+        st.relabel_due
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    changed
+}
+
+/// What a window means, cheapest signal first: the person's own correction, then the
+/// admin's keywords (they beat an earlier AI answer: an admin who adds a keyword means it),
+/// then an AI answer from the last hours. `Pending` when only the AI could tell.
 fn resolve(
     st: &AppState,
     fp: &str,
-    active: &Active,
+    app: &str,
+    title: &str,
     excluded: bool,
     now: DateTime<Utc>,
 ) -> (Obs, &'static str) {
@@ -440,10 +625,13 @@ fn resolve(
     }
     let ai_since = fmt_time(now - Span::hours(AI_CACHE_HOURS));
     let user_since = fmt_time(now - Span::days(USER_CACHE_DAYS));
-    if let Ok(Some(l)) = db::learned(&st.db.lock().unwrap(), fp, &ai_since, &user_since) {
-        return (from_learned(&l), "cache");
+    let cached = db::learned(&st.db.lock().unwrap(), fp, &ai_since, &user_since)
+        .ok()
+        .flatten();
+    if let Some(l) = cached.as_ref().filter(|l| l.source == "user") {
+        return (from_learned(l), "cache");
     }
-    let text = format!("{} {}", active.app, active.title);
+    let text = format!("{app} {title}");
     if let Some(p) = match_hints(&text, &st.hints.lock().unwrap()) {
         return (
             Obs::Project {
@@ -454,7 +642,110 @@ fn resolve(
             "keywords",
         );
     }
+    if let Some(l) = cached {
+        return (from_learned(&l), "cache");
+    }
     (Obs::Pending, "pending")
+}
+
+/// A project the person can book on (in the catalog, not archived), with its billable flag.
+fn bookable(st: &AppState, project_id: &str) -> Option<bool> {
+    let cat = st.catalog.lock().unwrap();
+    cat.projects
+        .iter()
+        .find(|x| x.id == project_id && !x.is_archived)
+        .map(|p| p.is_billable)
+}
+
+/// Relabels "Needs review" blocks from their screenshots where keywords or corrections now
+/// tell the project (see `plan_relabel`). Local only; the changes sync like any edit.
+pub fn relabel_review(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let now = Utc::now();
+    let from = fmt_time(now - Span::days(RELABEL_DAYS));
+    let Ok(blocks) = db::review_blocks(&st.db.lock().unwrap(), &from) else {
+        return;
+    };
+    let (excluded, min_unknown) = {
+        let p = st.policy.lock().unwrap();
+        (p.excluded_apps.clone(), p.unresolved_review_secs)
+    };
+    let mut relabelled = 0;
+    for b in blocks {
+        let Some(start) = parse_utc(&b.start) else {
+            continue;
+        };
+        let end = b.end.as_deref().and_then(parse_utc).unwrap_or(now);
+        let Ok(caps) = db::captures_between(&st.db.lock().unwrap(), &b.start, &fmt_time(end))
+        else {
+            continue;
+        };
+        let shots: Vec<(DateTime<Utc>, Option<String>)> = caps
+            .iter()
+            .filter_map(|c| {
+                let t = parse_utc(&c.taken_at)?;
+                let project = if c.kind == "private" || is_excluded(&c.app, &excluded) {
+                    None
+                } else if c.kind == "project" {
+                    c.project_id.clone()
+                } else {
+                    let fp = fingerprint(&c.app, &c.title);
+                    match resolve(&st, &fp, &c.app, &c.title, false, now).0 {
+                        Obs::Project { project_id, .. } => Some(project_id),
+                        _ => None,
+                    }
+                };
+                Some((t, project.filter(|p| bookable(&st, p).is_some())))
+            })
+            .collect();
+        let Some(plan) = plan_relabel(start, end, &shots, min_unknown) else {
+            continue;
+        };
+        match apply_plan(&st, &b, &plan) {
+            Ok(()) => relabelled += 1,
+            Err(e) => log::warn!("could not relabel a review block: {e}"),
+        }
+    }
+    if relabelled > 0 {
+        log::info!("relabelled {relabelled} review block(s) from their screenshots");
+        changed(app);
+    }
+}
+
+fn parse_utc(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
+}
+
+/// Splits `block` at the plan's boundaries (all parts still without a project, so nothing
+/// is copied onto the wrong part), then gives each part its project.
+fn apply_plan(st: &AppState, block: &db::Entry, plan: &[Part]) -> Result<(), String> {
+    // The catalog first, then the database: the same lock order as everywhere else.
+    let targets: Vec<Option<(String, bool)>> = plan
+        .iter()
+        .map(|part| {
+            let p = part.project.as_ref()?;
+            Some((p.clone(), bookable(st, p)?))
+        })
+        .collect();
+    let mut db = st.db.lock().unwrap();
+    let mut ids = vec![block.local_id.clone()];
+    for part in plan.iter().skip(1) {
+        let last = ids.last().cloned().unwrap_or_default();
+        ids.push(db::split_entry(&mut db, &last, &fmt_time(part.from))?);
+    }
+    let placeholder = PLACEHOLDER_NOTES.contains(&block.description.as_str());
+    for (id, target) in ids.iter().zip(targets) {
+        let Some((p, billable)) = target else {
+            continue;
+        };
+        db::set_entry_project(&db, id, &p, None, billable).map_err(|e| e.to_string())?;
+        if placeholder {
+            db::set_entry_description(&db, id, "").map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 /// One screenshot of the display the front window is on (None without permission).
@@ -586,6 +877,7 @@ pub async fn monitor(app: AppHandle) {
     let mut last_ai: Option<DateTime<Utc>> = None;
     let mut last_shot: Option<DateTime<Utc>> = None;
     let mut last_refresh: Option<DateTime<Utc>> = None;
+    let mut last_hints: Option<DateTime<Utc>> = None;
     loop {
         let interval = tick();
         {
@@ -597,9 +889,9 @@ pub async fn monitor(app: AppHandle) {
         }
         let st = app.state::<AppState>();
         let now = Utc::now();
-        let (enabled, base, paused, pinned) = {
+        let (enabled, base, paused) = {
             let a = st.auto.lock().unwrap();
-            (a.enabled, a.service.clone(), a.paused_until, a.pinned_until)
+            (a.enabled, a.service.clone(), a.paused_until)
         };
         let signed_in = st.cfg.lock().unwrap().is_some();
         let Some(base) = base.filter(|_| enabled && signed_in) else {
@@ -607,10 +899,20 @@ pub async fn monitor(app: AppHandle) {
             ctx = None;
             continue;
         };
-        if last_refresh.is_none_or(|t| (now - t).num_seconds() >= REFRESH_SECS) {
+        if last_refresh.is_none_or(|t| (now - t).num_seconds() >= POLICY_REFRESH_SECS) {
             refresh(&app).await;
             last_refresh = Some(now);
+            last_hints = Some(now);
             let _ = crate::refresh_tray(&app);
+        } else if last_hints.is_none_or(|t| (now - t).num_seconds() >= HINTS_REFRESH_SECS) {
+            last_hints = Some(now);
+            refresh_hints(&app).await;
+        }
+        if st
+            .relabel_due
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            relabel_review(&app);
         }
         let policy = st.policy.lock().unwrap().clone();
         if paused.is_some_and(|p| p > now) {
@@ -618,14 +920,9 @@ pub async fn monitor(app: AppHandle) {
             ctx = None;
             continue;
         }
-        if st
-            .away
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|a| a.end.is_none())
-        {
-            // The person left and the timer stopped (W6/W7); start afresh once they are back.
+        if st.away.lock().unwrap().is_some() {
+            // The person left and the timer stopped (W6/W7); idle.rs resumes it when they are
+            // back, then auto-tracking follows the work again.
             engine.reset();
             ctx = None;
             continue;
@@ -648,7 +945,7 @@ pub async fn monitor(app: AppHandle) {
         };
         ctx = Some((fp.clone(), since));
 
-        let (mut obs, mut source) = resolve(&st, &fp, &active, excluded, now);
+        let (mut obs, mut source) = resolve(&st, &fp, &active.app, &active.title, excluded, now);
         let stable = (now - since).num_seconds() >= interval.as_secs() as i64;
         let every = capture_interval(&policy);
         let keep = policy.keep_screenshots_days > 0;
@@ -668,6 +965,33 @@ pub async fn monitor(app: AppHandle) {
         let mut confidence = None;
         if need_ai {
             last_ai = Some(now);
+        }
+        // Keywords on the screen itself (read on this computer), before asking the AI.
+        if obs == Obs::Pending
+            && let Some(s) = shot.as_ref()
+        {
+            let jpeg = s.jpeg.clone();
+            let text = tokio::task::spawn_blocking(move || crate::ocr::screen_text_isolated(&jpeg))
+                .await
+                .ok()
+                .flatten();
+            let found = text
+                .as_deref()
+                .and_then(|t| match_hints(t, &st.hints.lock().unwrap()).map(String::from));
+            if let Some(project_id) = found {
+                obs = Obs::Project {
+                    project_id,
+                    task_id: None,
+                    note: String::new(),
+                };
+                source = "screen";
+                if let Some(l) = to_learned(&obs, "screen").filter(|_| specific(&fp)) {
+                    let user_since = fmt_time(now - Span::days(USER_CACHE_DAYS));
+                    let _ = db::learn(&st.db.lock().unwrap(), &fp, &l, &fmt_time(now), &user_since);
+                }
+            }
+        }
+        if need_ai && obs == Obs::Pending {
             let image = shot.as_ref().map(|s| s.jpeg.clone());
             if let Some((o, conf)) = classify(&app, &base, &active, &fp, &policy, image).await {
                 obs = o;
@@ -705,7 +1029,9 @@ pub async fn monitor(app: AppHandle) {
                 && DateTime::parse_from_rfc3339(&r.start)
                     .is_ok_and(|s| (now - s.with_timezone(&Utc)).num_seconds() < policy.pin_secs)
         });
-        if pinned.is_some_and(|p| p > now) || manual_recent {
+        if manual_recent {
+            // A timer started by hand in an older version (or pulled from the server) runs
+            // its course for `pin_secs` before auto-tracking takes over.
             engine.reset();
             continue;
         }
@@ -768,14 +1094,6 @@ fn capture_row(
 
 // ---------- user actions ----------
 
-/// A manual start/stop/switch: auto-switching steps back for `pin_secs`. It teaches
-/// nothing: people often pick a project just before switching windows, so the window in
-/// front at that moment says little about the pick.
-pub fn manual_action(st: &AppState) {
-    let pin = st.policy.lock().unwrap().pin_secs;
-    st.auto.lock().unwrap().pinned_until = Some(Utc::now() + Span::seconds(pin));
-}
-
 /// A correction in the day review: this window meant `project`. Only remembered for
 /// specific window titles (see `specific`).
 pub fn learn_user(st: &AppState, fp: &str, project: &str, task: Option<&str>) {
@@ -810,11 +1128,7 @@ pub fn pause(app: &AppHandle, minutes: Option<i64>) {
 
 pub fn resume(app: &AppHandle) {
     let st = app.state::<AppState>();
-    {
-        let mut a = st.auto.lock().unwrap();
-        a.paused_until = None;
-        a.pinned_until = None;
-    }
+    st.auto.lock().unwrap().paused_until = None;
     let _ = db::kv_del(&st.db.lock().unwrap(), "paused_until");
     st.auto_kick.notify_one();
     changed(app);
@@ -833,7 +1147,6 @@ pub struct AutoView {
     capture_minutes: i64,
     excluded: Vec<String>,
     keep_days: i64,
-    pin_minutes: i64,
     ai_provider: String,
     activity_level: bool,
     /// Minutes without keyboard or mouse use after which the timer stops.
@@ -855,7 +1168,6 @@ pub fn view(st: &AppState) -> AutoView {
         capture_minutes: (p.capture_interval_secs / 60).max(1),
         excluded: p.excluded_apps.clone(),
         keep_days: p.keep_screenshots_days,
-        pin_minutes: (p.pin_secs / 60).max(1),
         ai_provider: p.ai_provider.clone(),
         activity_level: p.activity_level,
         away_minutes,
@@ -1152,6 +1464,122 @@ mod tests {
             None,
             "too short to trust"
         );
+    }
+
+    #[test]
+    fn keywords_ignore_separators_and_case() {
+        // 24 Dec 2026: "survey-port" and "ira_tracker" were saved, VS Code showed them as
+        // "Code — survey-port" and "Code — ira_tracker".
+        let hints = [
+            hint("actnable", &["survey-port", "https://actnable.ai"]),
+            hint("ira", &["ira_tracker", "https://iratechnologies.com"]),
+        ];
+        assert_eq!(match_hints("Code survey-port", &hints), Some("actnable"));
+        assert_eq!(match_hints("Code ira_tracker", &hints), Some("ira"));
+        assert_eq!(
+            match_hints("Code auto.rs — ira-tracker", &hints),
+            Some("ira")
+        );
+        assert_eq!(
+            match_hints("Google Chrome Ira Tracker – Review", &hints),
+            Some("ira")
+        );
+        assert_eq!(
+            match_hints("Terminal ~/src/survey_port", &hints),
+            Some("actnable")
+        );
+        assert_eq!(match_hints("Code tracker", &hints), None);
+    }
+
+    #[test]
+    fn web_addresses_match_the_site_in_page_titles() {
+        let hints = [
+            hint("actnable", &["https://actnable.ai"]),
+            hint("ira", &["https://www.iratechnologies.com/careers"]),
+            hint("repo", &["https://github.com/acme/orbit-billing"]),
+        ];
+        for title in [
+            "Google Chrome Dashboard | Actnable",
+            "Safari actnable.ai – Surveys",
+            "Arc Actnable AI - Builder",
+        ] {
+            assert_eq!(match_hints(title, &hints), Some("actnable"), "{title}");
+        }
+        assert_eq!(match_hints("Chrome careers - x", &hints), Some("ira"));
+        assert_eq!(
+            match_hints("Chrome acme/orbit-billing: Pull requests", &hints),
+            Some("repo")
+        );
+        assert_eq!(
+            match_hints("Chrome GitHub - Explore", &hints),
+            None,
+            "a path keyword does not claim the whole site"
+        );
+        assert_eq!(
+            keyword_forms("https://user@www.actnable.ai:8443/?a=b#c"),
+            vec!["actnableai".to_string(), "actnable".to_string()]
+        );
+        assert_eq!(
+            keyword_forms("customer.com"),
+            vec!["customercom".to_string()]
+        );
+        assert_eq!(keyword_forms("https://co.uk"), vec!["couk".to_string()]);
+        assert!(keyword_forms("a-b").is_empty(), "too short to trust");
+    }
+
+    fn at(min: i64) -> DateTime<Utc> {
+        t(min * 60)
+    }
+
+    fn part(min: i64, p: Option<&str>) -> Part {
+        Part {
+            from: at(min),
+            project: p.map(String::from),
+        }
+    }
+
+    #[test]
+    fn review_block_is_split_where_its_screenshots_change_project() {
+        // The block of 24 Dec: Finder, survey-port twice, then ira_tracker (every 5 min).
+        let shots = [
+            (at(0), None),
+            (at(0), Some("actnable".into())),
+            (at(5), Some("actnable".into())),
+            (at(10), Some("ira".into())),
+        ];
+        let plan = plan_relabel(at(0), at(14), &shots, 900).unwrap();
+        assert_eq!(plan, vec![part(0, Some("actnable")), part(10, Some("ira"))]);
+    }
+
+    #[test]
+    fn short_unknown_stretches_join_their_neighbours_and_long_ones_stay() {
+        let a = || Some("A".to_string());
+        let shots = [(at(0), a()), (at(5), None), (at(10), a()), (at(15), None)];
+        // 5-minute gaps of nothing known: part of A
+        assert_eq!(
+            plan_relabel(at(0), at(20), &shots, 900).unwrap(),
+            vec![part(0, Some("A"))]
+        );
+        // a long unknown stretch stays for review
+        let shots = [(at(0), a()), (at(5), None), (at(40), a())];
+        assert_eq!(
+            plan_relabel(at(0), at(45), &shots, 900).unwrap(),
+            vec![part(0, Some("A")), part(5, None), part(40, Some("A"))]
+        );
+        // an unknown start belongs to the work that follows
+        let shots = [(at(1), None), (at(6), a())];
+        assert_eq!(
+            plan_relabel(at(0), at(30), &shots, 900).unwrap(),
+            vec![part(0, Some("A"))]
+        );
+    }
+
+    #[test]
+    fn nothing_to_relabel_without_a_known_screenshot() {
+        assert_eq!(plan_relabel(at(0), at(30), &[], 900), None);
+        assert_eq!(plan_relabel(at(0), at(30), &[(at(3), None)], 900), None);
+        let outside = [(at(40), Some("A".to_string()))];
+        assert_eq!(plan_relabel(at(0), at(30), &outside, 900), None);
     }
 
     #[test]
