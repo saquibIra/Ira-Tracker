@@ -163,12 +163,15 @@ mod imp {
                 .unwrap_or_default();
 
             let mut r: RECT = std::mem::zeroed();
-            let center = (GetWindowRect(hwnd, &mut r) != 0).then(|| {
-                (
+            // `r` is read only after GetWindowRect has filled it.
+            let center = if GetWindowRect(hwnd, &mut r) != 0 {
+                Some((
                     (r.left as f64 + r.right as f64) / 2.0,
                     (r.top as f64 + r.bottom as f64) / 2.0,
-                )
-            });
+                ))
+            } else {
+                None
+            };
             Some(Active { app, title, center })
         }
     }
