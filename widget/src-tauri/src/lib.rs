@@ -32,8 +32,9 @@ const AUTO: &str = "auto";
 const PULL_DAYS: i64 = 7;
 /// Background sync interval; local changes trigger an earlier sync.
 const SYNC_EVERY: Duration = Duration::from_secs(60);
-/// Catalog (projects/tasks) is refreshed when the day review opens if older than this.
-const CATALOG_MAX_AGE_SECS: i64 = 10 * 60;
+/// Catalog (projects/tasks) is refreshed when the day review opens if older than this
+/// (a project just created on the website should be in the list).
+const CATALOG_MAX_AGE_SECS: i64 = 60;
 
 struct AppState {
     db: Mutex<Connection>,
@@ -729,6 +730,33 @@ async fn pull(app: &AppHandle, api: &Api<'_>, cfg: &Config) -> Result<(), ApiErr
     // New projects may explain "Needs review" blocks whose keywords pointed nowhere yet.
     st.relabel_due.store(true, SeqCst);
     Ok(())
+}
+
+/// Projects, tasks and clients only (three small requests): auto-tracking calls this every
+/// few minutes while someone works, so a project created on the website can be tracked and
+/// picked in the review within minutes. Failures wait for the next check.
+pub(crate) async fn refresh_catalog(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let Some(cfg) = st.cfg.lock().unwrap().clone() else {
+        return;
+    };
+    let catalog = match Api::from_config(&st.http, &cfg).catalog(&cfg.org).await {
+        Ok(c) => c,
+        Err(e) => {
+            log::debug!("projects not refreshed: {e}");
+            return;
+        }
+    };
+    let same = st.catalog.lock().unwrap().same_items(&catalog);
+    if let Ok(s) = serde_json::to_string(&catalog) {
+        let _ = db::kv_set(&st.db.lock().unwrap(), "catalog", &s);
+    }
+    *st.catalog.lock().unwrap() = catalog;
+    if !same {
+        log::info!("projects changed on the server");
+        st.relabel_due.store(true, SeqCst);
+        let _ = app.emit("state-changed", ());
+    }
 }
 
 async fn push(app: &AppHandle, api: &Api<'_>, cfg: &Config) -> Result<(), ApiError> {

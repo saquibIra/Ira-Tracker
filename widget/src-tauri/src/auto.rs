@@ -45,10 +45,11 @@ const IDLE_SKIP_SECS: i64 = 60;
 const AI_CACHE_HOURS: i64 = 4;
 /// The user's own corrections are remembered for this long.
 const USER_CACHE_DAYS: i64 = 30;
-/// Policy and the project catalog are refreshed this often.
+/// Policy (and, through the next sync, recent entries) are refreshed this often.
 const POLICY_REFRESH_SECS: i64 = 3600;
-/// Keyword hints are checked this often (an ETag request; usually "304 not modified"), so
-/// keywords an admin adds take effect within minutes.
+/// Keyword hints (an ETag request; usually "304 not modified") and the projects are checked
+/// this often while someone works, so keywords and projects an admin adds on the website
+/// take effect within minutes.
 const HINTS_REFRESH_SECS: i64 = 300;
 /// "Needs review" blocks of this many days back are relabelled when keywords change.
 const RELABEL_DAYS: i64 = 7;
@@ -571,8 +572,8 @@ pub async fn refresh(app: &AppHandle) {
 }
 
 /// Checks the admin's keyword hints (ETag: "304 not modified" when nothing changed).
-/// Returns whether they changed; then the catalog is refreshed too (keywords are often added
-/// with a new project) and "Needs review" blocks are looked at again.
+/// Returns whether they changed; then "Needs review" blocks are looked at again. The caller
+/// refreshes the projects as well (keywords are often added with a new project).
 pub async fn refresh_hints(app: &AppHandle) -> bool {
     let st = app.state::<AppState>();
     let Some(cfg) = st.cfg.lock().unwrap().clone() else {
@@ -600,9 +601,6 @@ pub async fn refresh_hints(app: &AppHandle) -> bool {
     *st.hints.lock().unwrap() = hints;
     if changed {
         log::info!("keyword hints changed");
-        st.want_refresh
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        st.kick.notify_one();
         st.relabel_due
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
@@ -927,13 +925,17 @@ pub async fn monitor(app: AppHandle) {
         if idle::system_idle_secs().is_some_and(|i| i >= IDLE_SKIP_SECS) {
             continue;
         }
-        // New keywords, only while someone works (no requests while nobody is there).
+        // New keywords and projects, only while someone works (no requests while nobody is
+        // there). Either may place "Needs review" blocks.
         if last_hints.is_none_or(|t| (now - t).num_seconds() >= HINTS_REFRESH_SECS) {
             last_hints = Some(now);
-            if refresh_hints(&app).await {
+            refresh_hints(&app).await;
+            crate::refresh_catalog(&app).await;
+            if st
+                .relabel_due
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
                 relabel_review(&app);
-                st.relabel_due
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
             }
         }
         let Ok(Some(active)) = tokio::task::spawn_blocking(context::active).await else {

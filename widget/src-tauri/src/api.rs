@@ -43,13 +43,22 @@ pub struct Catalog {
     pub fetched_at: i64,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+impl Catalog {
+    /// Same projects, tasks and clients (when it was fetched does not count).
+    pub fn same_items(&self, other: &Catalog) -> bool {
+        self.clients == other.clients
+            && self.projects == other.projects
+            && self.tasks == other.tasks
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClientRec {
     pub id: String,
     pub name: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectRec {
     pub id: String,
     pub name: String,
@@ -60,7 +69,7 @@ pub struct ProjectRec {
     pub is_archived: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskRec {
     pub id: String,
     pub name: String,
@@ -281,6 +290,44 @@ impl<'a> Api<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn project(id: &str, name: &str) -> ProjectRec {
+        ProjectRec {
+            id: id.into(),
+            name: name.into(),
+            color: "#ef5350".into(),
+            client_id: None,
+            is_billable: false,
+            is_archived: false,
+        }
+    }
+
+    #[test]
+    fn a_new_or_renamed_project_changes_the_catalog() {
+        let a = Catalog {
+            projects: vec![project("p1", "Website")],
+            fetched_at: 1,
+            ..Default::default()
+        };
+        let later = Catalog {
+            fetched_at: 2,
+            ..a.clone()
+        };
+        assert!(a.same_items(&later), "only the fetch time differs");
+        let added = Catalog {
+            projects: vec![project("p1", "Website"), project("p2", "Mobile app")],
+            ..a.clone()
+        };
+        assert!(!a.same_items(&added));
+        let renamed = Catalog {
+            projects: vec![project("p1", "Web site")],
+            ..a.clone()
+        };
+        assert!(!a.same_items(&renamed));
+        let mut archived = a.clone();
+        archived.projects[0].is_archived = true;
+        assert!(!a.same_items(&archived));
+    }
 
     fn m(org: &str) -> Membership {
         Membership {

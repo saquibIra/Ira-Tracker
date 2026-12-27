@@ -76,7 +76,7 @@ Platforms: the document requires **macOS and Windows** (acceptance criteria) and
 | CPU, switch/sync | brief spike, idle within 1 s | Design: single SQLite write + small JSON call |
 | Installer size | < 15 MB | To measure |
 | Startup | < 2 s to tray | To measure |
-| Network | batched, ≤ 1 sync/min while running; nothing while stopped | ✅ `sync_loop` enforces the 60 s minimum interval; no calls when nothing is queued. Auto-tracking adds at most one classify call (≈ 100 KB) per capture interval, only when cache and keywords (title and screen) cannot decide, a keyword check every 5 min (ETag, usually 304) and an hourly policy and catalog refresh |
+| Network | batched, ≤ 1 sync/min while running; nothing while stopped | ✅ `sync_loop` enforces the 60 s minimum interval; no calls when nothing is queued. Auto-tracking adds at most one classify call (≈ 100 KB) per capture interval, only when cache and keywords (title and screen) cannot decide, a keyword check (ETag, usually 304) and a projects check every 5 min while someone works, and an hourly policy refresh |
 | Disk | SQLite < 10 MB | ✅ synced entries older than 7 days are pruned |
 | Context polling (W12) | event-driven or ≤ 30 s, only while running | ✅ auto-tracking reads the front window every 20 s, only while enabled, not paused and not idle |
 | UI | no focus stealing; toasts non-modal, auto-dismiss 8 s | ✅ idle prompt opens without focus; only user-invoked windows take focus |
