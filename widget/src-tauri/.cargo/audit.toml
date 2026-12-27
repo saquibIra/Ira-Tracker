@@ -1,0 +1,8 @@
+# cargo audit settings (CI runs it in this folder).
+[advisories]
+# RUSTSEC-2026-0724 (zbus 5, D-Bus header handling): zbus is a Linux-only dependency of
+# tauri-plugin-single-instance. Time Pilot is built for macOS and Windows only, where zbus
+# is not compiled (`cargo tree -i zbus --target aarch64-apple-darwin` prints nothing). No 2.x
+# release of the plugin uses a fixed zbus (>= 6.9). Remove this entry when the plugin moves
+# to a fixed zbus, and before any Linux build.
+ignore = ["RUSTSEC-2026-0724"]
