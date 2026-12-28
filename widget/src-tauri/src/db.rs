@@ -165,9 +165,39 @@ pub fn running(c: &Connection) -> rusqlite::Result<Option<Entry>> {
     .optional()
 }
 
-/// Ends the running entry at `now`. A zero-length entry is dropped instead.
+/// The away check (idle.rs) writes the time here every 30 s while a timer runs and someone
+/// is there: the app's last sign of life for that timer.
+pub const ALIVE_KEY: &str = "alive_at";
+/// A running entry never ends more than this long after that sign of life. A longer gap
+/// means the computer slept or the app was frozen, and nobody was working: the entry ends
+/// at the sign of life instead. A safety net: idle.rs normally stops the timer first.
+pub const ALIVE_GRACE_SECS: i64 = 15 * 60;
+
+/// Where the running entry `e` ends if it is closed at `now`: at `now`, unless the away
+/// check saw it running last more than ALIVE_GRACE_SECS before; then at that moment.
+fn capped_end(c: &Connection, e: &Entry, now: &str) -> String {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
+    let alive = kv_get(c, ALIVE_KEY);
+    let (Some(alive), Some(start), Some(end)) = (
+        alive.as_deref().and_then(parse),
+        parse(&e.start),
+        parse(now),
+    ) else {
+        return now.to_string();
+    };
+    // Only a sign of life seen while this entry ran counts (not one of an earlier timer).
+    if alive < start || (end - alive).num_seconds() <= ALIVE_GRACE_SECS {
+        return now.to_string();
+    }
+    crate::fmt_time(alive.with_timezone(&chrono::Utc))
+}
+
+/// Ends the running entry at `now` (see `capped_end`). A zero-length entry is dropped
+/// instead.
 fn close_running(c: &Connection, now: &str) -> rusqlite::Result<()> {
     if let Some(e) = running(c)? {
+        let now = capped_end(c, &e, now);
+        let now = now.as_str();
         if e.start.as_str() >= now {
             if e.remote_id.is_none() && !e.create_attempted {
                 c.execute("DELETE FROM entry WHERE local_id=?", [&e.local_id])?;
@@ -216,9 +246,10 @@ impl<'a> NewEntry<'a> {
     }
 }
 
-/// Starts a timer at `at`, closing the running one at the same moment (no overlap).
-/// Auto-tracking passes a backdated `at`; it is never earlier than the running entry's
-/// start, so finished entries are never touched.
+/// Starts a timer at `at`, closing the running one at the same moment (no overlap), or
+/// earlier if the app was asleep meanwhile (`capped_end`). Auto-tracking passes a backdated
+/// `at`; it is never earlier than the running entry's start, so finished entries are never
+/// touched.
 pub fn start(c: &mut Connection, e: &NewEntry, at: &str) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
     close_running(&tx, at)?;
@@ -1125,6 +1156,43 @@ mod tests {
             running(&c).unwrap().unwrap().project_id.as_deref(),
             Some("p2")
         );
+    }
+
+    #[test]
+    fn an_entry_never_ends_long_after_the_app_last_saw_it_running() {
+        let mut c = mem();
+        start(&mut c, "p1", None, "", true, "2026-12-26T08:00:00Z").unwrap();
+        kv_set(&c, ALIVE_KEY, "2026-12-26T08:51:00Z").unwrap();
+        // The laptop slept for two days; the first switch after waking would end it then.
+        start(&mut c, "p2", None, "", true, "2026-12-28T09:04:00Z").unwrap();
+        let e = all(&c);
+        assert_eq!(
+            (
+                e[0].end.as_deref(),
+                e[1].start.as_str(),
+                e[1].end.as_deref()
+            ),
+            (Some("2026-12-26T08:51:00Z"), "2026-12-28T09:04:00Z", None),
+            "ends when last seen; the new one starts at the switch"
+        );
+        // Quitting right after waking (no check ran yet) does not count the sleep either.
+        kv_set(&c, ALIVE_KEY, "2026-12-28T09:10:00Z").unwrap();
+        stop(&mut c, "2026-12-28T12:00:00Z").unwrap();
+        assert_eq!(all(&c)[1].end.as_deref(), Some("2026-12-28T09:10:00Z"));
+    }
+
+    #[test]
+    fn normal_switches_and_old_signs_of_life_are_not_capped() {
+        let mut c = mem();
+        // Seen 10 minutes ago: within the grace, the switch time stands.
+        start(&mut c, "p1", None, "", true, "2026-12-28T09:00:00Z").unwrap();
+        kv_set(&c, ALIVE_KEY, "2026-12-28T09:50:00Z").unwrap();
+        start(&mut c, "p2", None, "", true, "2026-12-28T10:00:00Z").unwrap();
+        assert_eq!(all(&c)[0].end.as_deref(), Some("2026-12-28T10:00:00Z"));
+        // A sign of life from before this timer started says nothing about it.
+        kv_set(&c, ALIVE_KEY, "2026-12-27T18:00:00Z").unwrap();
+        start(&mut c, "p3", None, "", true, "2026-12-28T10:30:00Z").unwrap();
+        assert_eq!(all(&c)[1].end.as_deref(), Some("2026-12-28T10:30:00Z"));
     }
 
     #[test]

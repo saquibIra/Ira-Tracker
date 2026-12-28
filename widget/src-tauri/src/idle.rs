@@ -7,6 +7,11 @@
 //! crash, power loss or forced shutdown the next start ends the timer when the app was last
 //! seen alive.
 //!
+//! Sleep (laptop closed, hibernate) is noticed by whichever of the two checking loops
+//! (this one and auto-tracking) runs first after waking (`Watch`, shared): the timer ends
+//! at the last input before the sleep before auto-tracking can switch it, which would
+//! otherwise end it at the wake-up and count the whole sleep as work (28 Dec 2026).
+//!
 //! The same check measures the activity level: whether there was any keyboard or mouse
 //! input during each interval. Nothing else: never which keys, what was typed or where.
 //!
@@ -30,8 +35,9 @@ const CHECK_EVERY: Duration = Duration::from_secs(30);
 const CHECK_AWAY: Duration = Duration::from_secs(3);
 /// Input within this many seconds means the person is back.
 const BACK_SECS: i64 = 5;
-/// The app's last sign of life while a timer ran (for the restart after a crash).
-const ALIVE_KEY: &str = "alive_at";
+/// The app's last sign of life while a timer ran (for the restart after a crash, and the
+/// database's own cap on how far an entry may end after it).
+const ALIVE_KEY: &str = db::ALIVE_KEY;
 
 /// What to restart when the person is back.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -149,46 +155,89 @@ pub fn is_meeting(app: &str, title: &str) -> bool {
     APPS.iter().any(|a| app.contains(a)) || TITLES.iter().any(|t| title.contains(t))
 }
 
-/// Decides when the person left, from the checks made while a timer runs.
-#[derive(Default)]
-pub struct Detector {
-    last_tick: Option<DateTime<Utc>>,
-    last_input: Option<DateTime<Utc>>,
+/// When the person left, if the OS counter shows no input for `idle_threshold` seconds:
+/// the last input.
+pub fn gone_since(
+    now: DateTime<Utc>,
+    idle: Option<i64>,
+    idle_threshold: i64,
+) -> Option<DateTime<Utc>> {
+    idle.filter(|i| *i >= idle_threshold)
+        .map(|i| now - Span::seconds(i))
 }
 
-impl Detector {
-    /// Starts over (no timer running, or a decision is pending).
-    pub fn reset(&mut self, now: DateTime<Utc>) {
-        *self = Detector {
-            last_tick: Some(now),
-            last_input: None,
-        };
-    }
+/// A sleep noticed by `Watch::look`.
+#[derive(Debug, PartialEq)]
+pub struct Slept {
+    /// When the person left: the last input seen before the sleep.
+    pub left: DateTime<Utc>,
+    /// The last look before the sleep.
+    pub before: DateTime<Utc>,
+}
 
-    /// One check. Returns when the person left, as soon as there was no input for
-    /// `idle_threshold` seconds or the computer slept for `sleep_threshold` seconds.
-    pub fn tick(
-        &mut self,
-        now: DateTime<Utc>,
-        interval: i64,
-        idle: Option<i64>,
-        idle_threshold: i64,
-        sleep_threshold: i64,
-    ) -> Option<DateTime<Utc>> {
-        let gap = self.last_tick.map_or(interval, |t| (now - t).num_seconds());
-        self.last_tick = Some(now);
-        let before_gap = now - Span::seconds(gap);
-        let left = if gap - interval >= sleep_threshold {
-            Some(self.last_input.map_or(before_gap, |i| i.min(before_gap)))
-        } else {
-            idle.filter(|i| *i >= idle_threshold)
-                .map(|i| now - Span::seconds(i))
-        };
+/// The last look of either checking loop (away check every 30 s, or 3 s while away;
+/// auto-tracking every 20 s) and the last input it saw. No look for a while means the
+/// computer slept or the app was frozen. Shared by both loops, so a sleep is handled once.
+#[derive(Default)]
+pub struct Watch {
+    last_look: Option<DateTime<Utc>>,
+    last_input: Option<DateTime<Utc>>,
+    /// Sleeps noticed so far; a loop that sees this change forgets what it saw before.
+    pub sleeps: u64,
+}
+
+impl Watch {
+    /// One look at `now` with the OS idle counter. After `gap` seconds or more without a
+    /// look, returns when the person left: the last input seen before the gap (at the
+    /// latest the last look; the OS counter after waking may or may not include the sleep).
+    pub fn look(&mut self, now: DateTime<Utc>, idle: Option<i64>, gap: i64) -> Option<Slept> {
+        let slept = self
+            .last_look
+            .filter(|t| (now - *t).num_seconds() >= gap)
+            .map(|before| Slept {
+                left: self.last_input.map_or(before, |i| i.min(before)),
+                before,
+            });
+        if slept.is_some() {
+            self.sleeps += 1;
+        }
+        self.last_look = Some(now);
         if let Some(i) = idle {
             self.last_input = Some(now - Span::seconds(i));
         }
-        left
+        slept
     }
+}
+
+/// Both checking loops call this first on every round, before they look at the timer.
+/// If the computer slept for longer than the away threshold with a timer running, the
+/// timer stops at the last input before the sleep (and resumes now if the person is
+/// already back). A shorter sleep counts like a short break. Returns the number of sleeps
+/// noticed so far.
+pub fn check_sleep(app: &AppHandle, now: DateTime<Utc>, idle: Option<i64>) -> u64 {
+    let st = app.state::<AppState>();
+    let gap = threshold_secs(&st) + CHECK_EVERY.as_secs() as i64;
+    // Held until the timer is stopped, so the other loop cannot switch it meanwhile. Only
+    // taken here, before any other lock (lock order).
+    let mut watch = st.watch.lock().unwrap();
+    if let Some(s) = watch.look(now, idle, gap) {
+        log::info!(
+            "no check for {} min: the computer slept",
+            (now - s.before).num_minutes()
+        );
+        let running = db::running(&st.db.lock().unwrap()).ok().flatten();
+        let started = running.as_ref().and_then(|e| {
+            DateTime::parse_from_rfc3339(&e.start)
+                .ok()
+                .map(|t| t.with_timezone(&Utc))
+        });
+        if let (Some(entry), Some(started)) = (running, started)
+            && started <= s.before
+        {
+            stop_for_away(app, &entry, s.left.max(started), now, idle);
+        }
+    }
+    watch.sleeps
 }
 
 /// Activity level is measured with auto-tracking consent (which explains it) when the
@@ -210,7 +259,7 @@ async fn meeting_in_front(app: &AppHandle) -> bool {
 }
 
 pub async fn monitor(app: AppHandle) {
-    let mut det = Detector::default();
+    let mut sleeps = 0;
     loop {
         let waiting = app.state::<AppState>().away.lock().unwrap().is_some();
         let interval = if waiting { CHECK_AWAY } else { CHECK_EVERY };
@@ -218,12 +267,16 @@ pub async fn monitor(app: AppHandle) {
         let st = app.state::<AppState>();
         let now = Utc::now();
         let idle = system_idle_secs();
+        let seen = check_sleep(&app, now, idle);
+        if seen != sleeps {
+            sleeps = seen; // handled there (stopped, and resumed if the person is back)
+            continue;
+        }
 
         if waiting {
             if idle.is_none_or(|i| i < BACK_SECS) {
                 came_back(&app, now - Span::seconds(idle.unwrap_or(0)));
             }
-            det.reset(now);
             continue;
         }
         let running = db::running(&st.db.lock().unwrap()).ok().flatten();
@@ -231,7 +284,6 @@ pub async fn monitor(app: AppHandle) {
             let s = DateTime::parse_from_rfc3339(&e.start).ok()?;
             Some((e, s.with_timezone(&Utc)))
         }) else {
-            det.reset(now);
             continue;
         };
         let secs = interval.as_secs() as i64;
@@ -240,7 +292,7 @@ pub async fn monitor(app: AppHandle) {
         if idle.is_some_and(|i| i >= base) && meeting_in_front(&app).await {
             idle_threshold = base.max(MEETING_IDLE_SECS);
         }
-        if let Some(left) = det.tick(now, secs, idle, idle_threshold, base) {
+        if let Some(left) = gone_since(now, idle, idle_threshold) {
             stop_for_away(&app, &entry, left.max(started), now, idle);
             continue;
         }
@@ -384,59 +436,86 @@ mod tests {
 
     #[test]
     fn ten_minutes_without_input_stops_at_the_last_input() {
-        let mut d = Detector::default();
-        assert_eq!(d.tick(t(0), 30, Some(0), MIN10, MIN10), None);
-        assert_eq!(d.tick(t(300), 30, Some(300), MIN10, MIN10), None);
-        assert_eq!(d.tick(t(630), 30, Some(630), MIN10, MIN10), Some(t(0)));
+        assert_eq!(gone_since(t(300), Some(300), MIN10), None);
+        assert_eq!(gone_since(t(630), Some(630), MIN10), Some(t(0)));
+        assert_eq!(
+            gone_since(t(630), None, MIN10),
+            None,
+            "no counter: no guess"
+        );
     }
 
     #[test]
     fn short_breaks_are_work_time() {
-        let mut d = Detector::default();
-        assert_eq!(d.tick(t(300), 30, Some(300), MIN10, MIN10), None);
-        assert_eq!(d.tick(t(330), 30, Some(1), MIN10, MIN10), None);
-        assert_eq!(d.tick(t(900), 30, Some(560), MIN10, MIN10), None);
-    }
-
-    #[test]
-    fn sleep_stops_at_the_last_input_before_it() {
-        let mut d = Detector::default();
-        d.tick(t(0), 30, Some(10), MIN10, MIN10);
-        // Woke after an hour; the OS idle counter may or may not include the sleep.
-        assert_eq!(d.tick(t(3630), 30, Some(2), MIN10, MIN10), Some(t(-10)));
-        let mut d = Detector::default();
-        d.tick(t(0), 30, Some(10), MIN10, MIN10);
-        assert_eq!(d.tick(t(3630), 30, Some(3640), MIN10, MIN10), Some(t(-10)));
-    }
-
-    #[test]
-    fn short_sleep_is_ignored() {
-        let mut d = Detector::default();
-        d.tick(t(0), 30, Some(0), MIN10, MIN10);
-        assert_eq!(d.tick(t(300), 30, Some(1), MIN10, MIN10), None);
+        assert_eq!(gone_since(t(330), Some(1), MIN10), None);
+        assert_eq!(gone_since(t(900), Some(560), MIN10), None);
     }
 
     #[test]
     fn a_longer_threshold_keeps_a_quiet_meeting_running() {
-        let mut d = Detector::default();
-        assert_eq!(d.tick(t(0), 30, Some(0), 3600, MIN10), None);
-        // Checks every 30 s, no input for almost an hour: still in the meeting.
         for s in (30..3600).step_by(30) {
-            assert_eq!(d.tick(t(s), 30, Some(s), 3600, MIN10), None, "at {s} s");
+            assert_eq!(gone_since(t(s), Some(s), 3600), None, "at {s} s");
         }
-        assert_eq!(d.tick(t(3600), 30, Some(3600), 3600, MIN10), Some(t(0)));
+        assert_eq!(gone_since(t(3600), Some(3600), 3600), Some(t(0)));
+    }
+
+    const GAP: i64 = MIN10 + 30;
+
+    #[test]
+    fn sleep_stops_at_the_last_input_before_it() {
+        // Woke after an hour; the OS idle counter may or may not include the sleep.
+        for after in [2, 3640] {
+            let mut w = Watch::default();
+            assert_eq!(w.look(t(0), Some(10), GAP), None);
+            assert_eq!(
+                w.look(t(3630), Some(after), GAP),
+                Some(Slept {
+                    left: t(-10),
+                    before: t(0)
+                })
+            );
+            assert_eq!(w.sleeps, 1);
+        }
     }
 
     #[test]
-    fn reset_forgets_the_last_check() {
-        let mut d = Detector::default();
-        d.tick(t(0), 30, Some(0), MIN10, MIN10);
-        d.reset(t(5000));
+    fn the_person_left_at_the_latest_when_last_looked() {
+        let mut w = Watch::default();
+        w.look(t(0), None, GAP); // no idle counter on this platform
+        assert_eq!(w.look(t(7200), None, GAP).map(|s| s.left), Some(t(0)));
+    }
+
+    #[test]
+    fn short_sleep_is_ignored() {
+        let mut w = Watch::default();
+        w.look(t(0), Some(0), GAP);
+        assert_eq!(w.look(t(300), Some(1), GAP), None);
+        assert_eq!(w.sleeps, 0);
+    }
+
+    #[test]
+    fn looks_of_both_loops_keep_it_fresh_and_the_first_after_waking_notices() {
+        let mut w = Watch::default();
         assert_eq!(
-            d.tick(t(5030), 30, Some(5), MIN10, MIN10),
+            w.look(t(0), Some(0), GAP),
             None,
-            "no false sleep"
+            "the first look never reports"
         );
+        // Away check every 30 s, auto-tracking every 20 s, interleaved: no false sleep.
+        let mut looks: Vec<i64> = (30..3000)
+            .step_by(30)
+            .chain((20..3000).step_by(20))
+            .collect();
+        looks.sort();
+        for s in looks {
+            assert_eq!(w.look(t(s), Some(5), GAP), None, "at {s} s");
+        }
+        // Two days asleep after the last look (2980 s, last input 5 s before): whichever
+        // loop looks first gets it, the other one does not.
+        let first = w.look(t(3000 + 172_800), Some(1), GAP);
+        assert_eq!(first.map(|s| s.left), Some(t(2975)));
+        assert_eq!(w.look(t(3000 + 172_801), Some(2), GAP), None);
+        assert_eq!(w.sleeps, 1);
     }
 
     #[test]

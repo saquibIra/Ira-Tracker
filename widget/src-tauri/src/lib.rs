@@ -46,6 +46,8 @@ struct AppState {
     offline: AtomicBool,
     last_error: Mutex<Option<String>>,
     away: Mutex<Option<idle::Away>>,
+    /// Last looks of the away check and auto-tracking (sleep detection, idle.rs).
+    watch: Mutex<idle::Watch>,
     auto: Mutex<auto::AutoState>,
     policy: Mutex<ai::Policy>,
     hints: Mutex<Vec<ai::Hint>>,
@@ -1126,6 +1128,7 @@ pub fn run() {
                 offline: AtomicBool::new(false),
                 last_error: Mutex::new(None),
                 away: Mutex::new(None),
+                watch: Mutex::new(idle::Watch::default()),
                 auto: Mutex::new(auto_state),
                 policy: Mutex::new(policy),
                 hints: Mutex::new(hints),

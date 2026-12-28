@@ -876,6 +876,7 @@ pub async fn monitor(app: AppHandle) {
     let mut last_shot: Option<DateTime<Utc>> = None;
     let mut last_refresh: Option<DateTime<Utc>> = None;
     let mut last_hints: Option<DateTime<Utc>> = None;
+    let mut sleeps = 0;
     loop {
         let interval = tick();
         {
@@ -887,6 +888,16 @@ pub async fn monitor(app: AppHandle) {
         }
         let st = app.state::<AppState>();
         let now = Utc::now();
+        // After a sleep the timer has already been stopped at the last input before it
+        // (idle.rs, whichever loop noticed first). What this loop saw before is stale: a
+        // switch now would end the stopped time at the wake-up or backdate into the sleep.
+        let seen = idle::check_sleep(&app, now, idle::system_idle_secs());
+        if seen != sleeps {
+            sleeps = seen;
+            engine.reset();
+            ctx = None;
+            continue;
+        }
         let (enabled, base, paused) = {
             let a = st.auto.lock().unwrap();
             (a.enabled, a.service.clone(), a.paused_until)
