@@ -255,6 +255,22 @@ def test_account_problem_pauses_ai_and_is_visible(client, claude):
     assert "credit balance" in usage["ai_error"]
 
 
+def test_account_problem_is_reported_until_a_call_works_again(client, claude, monkeypatch):
+    import time
+
+    from .conftest import CREDIT_MSG, anthropic_error
+
+    claude.answers.append(anthropic_error("BadRequestError", 400, CREDIT_MSG))
+    assert classify(client).status_code == 503
+    # The pause is over, but nobody fixed the billing: still reported.
+    later = time.monotonic() + 3600
+    monkeypatch.setattr(time, "monotonic", lambda: later)
+    assert "credit balance" in client.get("/healthz").json()["ai_error"]
+    claude.answer()
+    assert classify(client).status_code == 200
+    assert client.get("/healthz").json()["ai_error"] is None
+
+
 def test_client_info_is_public(make_client):
     c = make_client(
         TIMEPILOT_DESKTOP_CLIENT_ID="desk-1",

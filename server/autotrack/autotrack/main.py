@@ -129,11 +129,17 @@ def create_app(
     auth = Auth(solidtime, settings.auth_cache_secs)
     catalogs = Catalogs(solidtime, settings.catalog_cache_secs)
     limiter = RateLimiter(settings.rate_limit_per_hour)
-    # Account-level AI problem: reason, and until when calls are paused (monotonic time).
+    # Account-level AI problem (billing, key, permission): the reason, and until when calls
+    # are paused (monotonic time). The reason stays reported after the pause, until a call
+    # works again: retries after the pause usually fail the same way (27 Dec 2026: the
+    # health check said "no error" between pauses while every call failed on billing).
     ai_block: dict = {"until": 0.0, "reason": None}
 
-    def ai_error() -> str | None:
+    def ai_paused() -> str | None:
         return ai_block["reason"] if time.monotonic() < ai_block["until"] else None
+
+    def ai_error() -> str | None:
+        return ai_block["reason"]
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -351,7 +357,7 @@ def create_app(
     async def classify(request: Request, c: Caller = Depends(caller)):
         if classifier is None:
             raise HTTPException(503, "AI classification is not configured on the server")
-        if (reason := ai_error()) is not None:
+        if (reason := ai_paused()) is not None:
             retry = str(int(ai_block["until"] - time.monotonic()) + 1)
             raise HTTPException(503, f"AI unavailable: {reason}", headers={"Retry-After": retry})
         # The image must stay in memory: reject anything that could spill to a temp file.
@@ -405,6 +411,7 @@ def create_app(
             raise HTTPException(502, "Classification failed") from None
         finally:
             image = None  # drop the screenshot as soon as the AI has seen it
+        ai_block["reason"] = None  # the AI account works (again)
 
         for call in result.calls:
             store.log_usage(
