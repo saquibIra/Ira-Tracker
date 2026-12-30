@@ -220,7 +220,7 @@ On the build Mac `gh` is not installed. The git credential (an OAuth token with 
 ## Open items (30 Dec 2026)
 
 - **Gemini:** the prepaid credit is depleted again (every call fails since 26 Dec); the billing admin must top it up and turn on auto-reload, then run the screenshot check and record the result in docs/STATUS.md. Until then only keywords and learned windows place time.
-- **Everyone on 0.3.8:** check the Caddy log for `TimePilot/0.3.8` (desktop requests carry the version since 0.3.6; older ones send no User-Agent). A Windows app whose sign-in renewed twice at once (two token pairs in the same second, `oauth_access_tokens`) may hold a broken refresh token after its next restart; the fix is choosing **Sign in again** once. the Caddy log (desktop requests carry `TimePilot/<version>` since 0.3.6; older ones send no User-Agent) shows who still runs an older app.
+- **Everyone on 0.3.8:** check the Caddy log for `TimePilot/0.3.8` (desktop requests carry the version since 0.3.6; older ones send no User-Agent). A Windows app whose sign-in renewed twice at once (two token pairs in the same second, `oauth_access_tokens`) may hold a broken refresh token after its next restart; the fix is choosing **Sign in again** once.
 - **Keywords:** organization admins should add project keywords on the settings page (`/autotrack/admin/`). They classify without the AI and also help it.
 - **Super Admin:** change the first password and delete any copy of it.
 - **Tell Arvind:** no work hours, the Time Pilot pivot and email off. He should update the requirements document with the AT change.
