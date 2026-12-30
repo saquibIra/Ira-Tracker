@@ -665,6 +665,7 @@ async function renderReview() {
 // ---------- review reminder (W8, 18:30) ----------
 
 async function renderNudge() {
+  if (location.hash === "#signin") return renderSignInReminder();
   const day = await invoke<DayView>("get_day", { offset: 0 });
   const review = day.review_count ? ` · ${day.review_count} need${day.review_count === 1 ? "s" : ""} review` : "";
   app.innerHTML = `
@@ -689,6 +690,32 @@ async function renderNudge() {
   app.addEventListener("mouseleave", () => (hovered = false));
   const close = () => (hovered ? setTimeout(close, 2000) : win.close());
   setTimeout(close, 8000);
+}
+
+// The server refused the sign-in: nothing reaches it until the person signs in again, while
+// the time is still kept here. Shown at most once an hour; stays a minute unless hovered.
+function renderSignInReminder() {
+  app.innerHTML = `
+    <div class="nudge">
+      <div class="grow">
+        <b>Sign in again to send your time</b>
+        <span class="muted">It is still tracked on this computer.</span>
+      </div>
+      <div class="actions">
+        <button id="later" class="secondary">Later</button>
+        <button id="open" class="primary">Sign in</button>
+      </div>
+    </div>`;
+  document.getElementById("later")!.addEventListener("click", () => win.close());
+  document.getElementById("open")!.addEventListener("click", async () => {
+    await invoke("open_sign_in");
+    win.close();
+  });
+  let hovered = false;
+  app.addEventListener("mouseenter", () => (hovered = true));
+  app.addEventListener("mouseleave", () => (hovered = false));
+  const close = () => (hovered ? setTimeout(close, 2000) : win.close());
+  setTimeout(close, 60000);
 }
 
 // ---------- sign-in window ----------

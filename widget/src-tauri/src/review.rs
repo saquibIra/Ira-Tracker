@@ -403,9 +403,23 @@ pub fn maybe_nudge(app: &AppHandle) {
     if app.get_webview_window(REVIEW).is_some() {
         return;
     }
+    toast(app, "", "Time Pilot – Review your day");
+}
+
+/// A small reminder in the top-right corner that does not take focus (the "nudge" window;
+/// `hash` picks what it says: "" the day review, "signin" signing in again). One at a time.
+pub fn toast(app: &AppHandle, hash: &str, title: &str) {
+    if app.get_webview_window(NUDGE).is_some() {
+        return;
+    }
+    let url = if hash.is_empty() {
+        "index.html".to_string()
+    } else {
+        format!("index.html#{hash}")
+    };
     let (w, h) = (380.0, 120.0);
-    let mut b = WebviewWindowBuilder::new(app, NUDGE, WebviewUrl::App("index.html".into()))
-        .title("Time Pilot – Review your day")
+    let mut b = WebviewWindowBuilder::new(app, NUDGE, WebviewUrl::App(url.into()))
+        .title(title)
         .inner_size(w, h)
         .resizable(false)
         .decorations(false)
@@ -418,7 +432,7 @@ pub fn maybe_nudge(app: &AppHandle) {
         b = b.position(pos.x + size.width - w - 16.0, pos.y + 40.0);
     }
     if let Err(e) = b.build() {
-        log::error!("review reminder: {e}");
+        log::error!("reminder: {e}");
     }
 }
 

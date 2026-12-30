@@ -64,6 +64,12 @@ struct AppState {
     pending_signin: Mutex<Option<PendingSignIn>>,
     /// The refresh token stopped working: the tray offers "Sign in again".
     session_expired: AtomicBool,
+    /// One renewal at a time: the sync loop and the session keeper both renew.
+    renewing: tokio::sync::Mutex<()>,
+    /// The server refused the access token: renew now instead of shortly before expiry.
+    renew_now: AtomicBool,
+    /// When the "sign in again" reminder was last shown.
+    signin_reminded: Mutex<Option<std::time::Instant>>,
 }
 
 struct PendingSignIn {
@@ -598,6 +604,8 @@ async fn finish_sign_in(
     chosen: &api::Membership,
 ) -> Result<(), String> {
     let st = app.state::<AppState>();
+    // A renewal of the old session still under way must not overwrite this one.
+    let _one = st.renewing.lock().await;
     let (org, member) = (chosen.org_id.clone(), chosen.member_id.clone());
     save_session(&session)?;
     {
@@ -620,6 +628,13 @@ async fn finish_sign_in(
     };
     *st.session.lock().unwrap() = Some(session);
     st.session_expired.store(false, SeqCst);
+    st.renew_now.store(false, SeqCst);
+    *st.signin_reminded.lock().unwrap() = None;
+    if let Some(w) = app.get_webview_window(review::NUDGE)
+        && w.url().is_ok_and(|u| u.fragment() == Some("signin"))
+    {
+        let _ = w.close();
+    }
     if pull(app, &Api::from_config(&st.http, &cfg), &cfg)
         .await
         .is_err()
@@ -639,14 +654,23 @@ async fn finish_sign_in(
     Ok(())
 }
 
-/// Renews the access token shortly before it expires (no network otherwise). If the
-/// refresh token no longer works, nothing is deleted: the tray asks to sign in again.
+/// Renews the access token shortly before it expires, or at once after the server refused
+/// it (no network otherwise). One renewal at a time: two at once each got a new token pair
+/// from the server and their keychain writes mixed into a session it refused (30 Dec 2026).
+/// If the refresh token no longer works, nothing is deleted and nothing is retried: the
+/// tray and a reminder ask to sign in again, and tracking goes on on this computer.
 async fn refresh_session(app: &AppHandle) {
     let st = app.state::<AppState>();
+    let _one = st.renewing.lock().await;
+    if st.session_expired.load(SeqCst) {
+        return;
+    }
+    // Read after waiting: a renewal that just finished has already replaced it.
     let Some(current) = st.session.lock().unwrap().clone() else {
         return;
     };
-    if !current.needs_refresh(chrono::Utc::now().timestamp()) {
+    let forced = st.renew_now.swap(false, SeqCst);
+    if !renewal_due(&current, chrono::Utc::now().timestamp(), forced) {
         return;
     }
     let Some(base) = st.cfg.lock().unwrap().as_ref().map(|c| c.base.clone()) else {
@@ -663,17 +687,47 @@ async fn refresh_session(app: &AppHandle) {
             *st.session.lock().unwrap() = Some(next);
             log::info!("session renewed");
         }
-        Err(oauth::RefreshError::Expired) => {
-            if !st.session_expired.swap(true, SeqCst) {
-                log::warn!("session ended; sign-in needed");
-                *st.last_error.lock().unwrap() =
-                    Some("Your sign-in has ended. Choose Sign in again.".into());
-                changed(app);
-            }
-        }
+        Err(oauth::RefreshError::Expired) => session_ended(app),
         Err(oauth::RefreshError::Offline(e)) => {
+            if forced {
+                st.renew_now.store(true, SeqCst);
+            }
             log::warn!("session renewal failed, will retry: {e}")
         }
+    }
+}
+
+/// Whether to ask for a new access token: shortly before it expires, or at once after the
+/// server refused it (`forced`).
+fn renewal_due(s: &oauth::Session, now: i64, forced: bool) -> bool {
+    forced || s.needs_refresh(now)
+}
+
+/// The server refused the refresh token: only signing in again helps.
+fn session_ended(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if !st.session_expired.swap(true, SeqCst) {
+        log::warn!("session ended; sign-in needed");
+        *st.last_error.lock().unwrap() =
+            Some("Your sign-in has ended. Choose Sign in again.".into());
+        changed(app);
+    }
+    remind_sign_in(app);
+}
+
+/// While the sign-in has ended nothing reaches the server (the time is kept here): a small
+/// reminder that does not take focus, at most once an hour.
+fn remind_sign_in(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    {
+        let mut last = st.signin_reminded.lock().unwrap();
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(3600)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    if app.get_webview_window(LOGIN).is_none() {
+        review::toast(app, "signin", "Time Pilot – Sign in again");
     }
 }
 
@@ -681,7 +735,16 @@ async fn session_keeper(app: AppHandle) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
         refresh_session(&app).await;
+        if app.state::<AppState>().session_expired.load(SeqCst) {
+            remind_sign_in(&app);
+        }
     }
+}
+
+/// Opens the sign-in window (from the reminder).
+#[tauri::command]
+fn open_sign_in(app: AppHandle) {
+    open_window(&app, LOGIN);
 }
 
 #[tauri::command]
@@ -879,6 +942,9 @@ async fn sync_once(app: &AppHandle) {
         Err(e) => {
             log::error!("sync failed: {e}");
             st.offline.store(false, SeqCst);
+            if matches!(e, ApiError::Auth) {
+                st.renew_now.store(true, SeqCst); // a broken or revoked token: renew it now
+            }
             *st.last_error.lock().unwrap() = Some(e.to_string());
         }
     }
@@ -900,7 +966,7 @@ async fn sync_loop(app: AppHandle) {
             tokio::time::sleep(SYNC_EVERY.saturating_sub(t.elapsed())).await;
         }
         let busy = st.want_refresh.load(SeqCst) || db::pending_count(&st.db.lock().unwrap()) > 0;
-        if busy {
+        if busy && !st.session_expired.load(SeqCst) {
             refresh_session(&app).await;
             sync_once(&app).await;
             last = Some(std::time::Instant::now());
@@ -915,6 +981,9 @@ async fn ticker(app: AppHandle) {
         update_tooltip(&app);
         review::maybe_nudge(&app);
         n += 1;
+        if app.state::<AppState>().session_expired.load(SeqCst) {
+            continue; // the server would refuse them; sent after signing in again
+        }
         if n.is_multiple_of(10) {
             report_running_timer(&app).await;
         }
@@ -1079,6 +1148,7 @@ pub fn run() {
             review::delete_capture,
             review::fill_gap,
             open_review,
+            open_sign_in,
             restart_app
         ])
         .setup(move |app| {
@@ -1139,6 +1209,9 @@ pub fn run() {
                 signin_cancel: std::sync::Arc::new(AtomicBool::new(false)),
                 pending_signin: Mutex::new(None),
                 session_expired: AtomicBool::new(false),
+                renewing: tokio::sync::Mutex::new(()),
+                renew_now: AtomicBool::new(false),
+                signin_reminded: Mutex::new(None),
             });
             {
                 let st = app.state::<AppState>();
@@ -1201,4 +1274,35 @@ pub fn run() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(expires_at: i64) -> oauth::Session {
+        oauth::Session {
+            client_id: "c".into(),
+            access_token: "a".into(),
+            refresh_token: Some("r".into()),
+            expires_at,
+        }
+    }
+
+    #[test]
+    fn renews_shortly_before_expiry_or_at_once_after_a_refused_token() {
+        let now = 1_800_000_000;
+        assert!(
+            !renewal_due(&session(now + 5 * 3600), now, false),
+            "valid for hours"
+        );
+        assert!(
+            renewal_due(&session(now + 1800), now, false),
+            "expires within the hour"
+        );
+        assert!(
+            renewal_due(&session(now + 5 * 3600), now, true),
+            "the server refused it"
+        );
+    }
 }

@@ -6,6 +6,10 @@
 //! main entry gets a short header naming them. Parts alternate between two generations
 //! (a/b), so an update that stops halfway leaves the previous session intact. Values that
 //! fit (always, on macOS) stay in the single main entry, as before.
+//!
+//! One save at a time, read back after writing: two renewals saved at once both wrote the
+//! same generation's parts, and the next start loaded a mix of two sessions whose refresh
+//! token the server refused (30 Dec 2026).
 
 pub const SERVICE: &str = "com.timepilot.desktop";
 pub const ACCOUNT: &str = "session";
@@ -83,8 +87,27 @@ fn part_account(generation: char, i: usize) -> String {
     format!("{ACCOUNT}.{generation}{i}")
 }
 
-/// Saves `value`, split into parts of at most `max_part` characters when it is longer.
+/// Saves, loads and deletes take turns within the app.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn my_turn() -> std::sync::MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Saves `value`, split into parts of at most `max_part` characters when it is longer,
+/// and checks that it reads back the same (one more try, then an error).
 pub fn save(store: &impl Store, value: &str, max_part: usize) -> Result<(), String> {
+    let _turn = my_turn();
+    for _ in 0..2 {
+        write(store, value, max_part)?;
+        if read(store).as_deref() == Some(value) {
+            return Ok(());
+        }
+    }
+    Err("the saved sign-in did not read back the same".into())
+}
+
+fn write(store: &impl Store, value: &str, max_part: usize) -> Result<(), String> {
     let old = store
         .get(ACCOUNT)
         .ok()
@@ -124,6 +147,11 @@ pub fn save(store: &impl Store, value: &str, max_part: usize) -> Result<(), Stri
 
 /// The saved value, or None if there is none or it is incomplete.
 pub fn load(store: &impl Store) -> Option<String> {
+    let _turn = my_turn();
+    read(store)
+}
+
+fn read(store: &impl Store) -> Option<String> {
     let main = store.get(ACCOUNT).ok().flatten()?;
     let Some(split) = parse_header(&main) else {
         return Some(main);
@@ -142,6 +170,7 @@ pub fn load(store: &impl Store) -> Option<String> {
 
 /// Removes the value and every part, including leftovers of an interrupted update.
 pub fn delete(store: &impl Store) {
+    let _turn = my_turn();
     store.delete(ACCOUNT);
     for generation in GENERATIONS {
         for i in 1..=MAX_PARTS {
@@ -188,6 +217,43 @@ mod tests {
     }
 
     const LONG: &str = r#"{"access_token":"0123456789abcdefghij","refresh_token":"klmnop"}"#;
+
+    /// A keychain two threads share; every write takes a moment, so saves that do not take
+    /// turns interleave.
+    #[derive(Default)]
+    struct Slow(std::sync::Mutex<BTreeMap<String, String>>);
+
+    impl Store for Slow {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            Ok(self.0.lock().unwrap().get(account).cloned())
+        }
+        fn set(&self, account: &str, value: &str) -> Result<(), String> {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            self.0
+                .lock()
+                .unwrap()
+                .insert(account.to_string(), value.to_string());
+            Ok(())
+        }
+        fn delete(&self, account: &str) {
+            self.0.lock().unwrap().remove(account);
+        }
+    }
+
+    #[test]
+    fn two_saves_at_once_never_mix_two_sessions() {
+        let store = Slow::default();
+        let a = format!(r#"{{"refresh_token":"{}"}}"#, "a".repeat(60));
+        let b = format!(r#"{{"refresh_token":"{}"}}"#, "b".repeat(60));
+        for _ in 0..20 {
+            std::thread::scope(|s| {
+                s.spawn(|| save(&store, &a, 10).unwrap());
+                s.spawn(|| save(&store, &b, 10).unwrap());
+            });
+            let got = load(&store).expect("a whole session");
+            assert!(got == a || got == b, "mixed: {got}");
+        }
+    }
 
     #[test]
     fn short_values_stay_in_one_entry() {
