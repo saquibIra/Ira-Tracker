@@ -4148,7 +4148,7 @@ dependencies = [
 
 [[package]]
 name = "time-pilot"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "base64 0.23.1",
  "block2",
