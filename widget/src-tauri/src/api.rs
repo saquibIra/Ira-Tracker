@@ -117,6 +117,9 @@ pub struct Api<'a> {
     token: &'a str,
 }
 
+/// Most entries one pull fetches (one page).
+pub const PULL_LIMIT: usize = 500;
+
 impl<'a> Api<'a> {
     pub fn new(http: &'a Client, base: &str, token: &'a str) -> Self {
         Api {
@@ -200,6 +203,7 @@ impl<'a> Api<'a> {
         })
     }
 
+    /// Recent entries of this member, at most PULL_LIMIT (one page).
     pub async fn entries_since(
         &self,
         cfg: &Config,
@@ -211,7 +215,7 @@ impl<'a> Api<'a> {
             &[
                 ("member_id", &cfg.member),
                 ("start", start),
-                ("limit", "500"),
+                ("limit", &PULL_LIMIT.to_string()),
             ],
         )
         .await

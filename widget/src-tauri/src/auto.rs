@@ -39,6 +39,8 @@ use tauri::{AppHandle, Emitter, Manager};
 pub const CONSENT_VERSION: &str = "6";
 /// Context check interval while auto-tracking (the doc's ≤ 30 s polling budget).
 const TICK_SECS: u64 = 20;
+/// The first check after the app starts.
+const FIRST_CHECK: Duration = Duration::from_secs(3);
 /// No input for this long: nothing changes on screen, skip the check.
 const IDLE_SKIP_SECS: i64 = 60;
 /// AI answers are reused for the same window for this long.
@@ -877,12 +879,15 @@ pub async fn monitor(app: AppHandle) {
     let mut last_refresh: Option<DateTime<Utc>> = None;
     let mut last_hints: Option<DateTime<Utc>> = None;
     let mut sleeps = 0;
+    // The first check comes a few seconds after start (log-in, restart), not a whole tick
+    // later: until then the tray said "Waiting for you to start working".
+    let mut wait = FIRST_CHECK;
     loop {
         let interval = tick();
         {
             let st = app.state::<AppState>();
             tokio::select! {
-                _ = tokio::time::sleep(interval) => {}
+                _ = tokio::time::sleep(std::mem::replace(&mut wait, interval)) => {}
                 _ = st.auto_kick.notified() => { last_refresh = None; }
             }
         }

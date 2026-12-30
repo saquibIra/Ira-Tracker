@@ -66,6 +66,8 @@ struct AppState {
     session_expired: AtomicBool,
     /// One renewal at a time: the sync loop and the session keeper both renew.
     renewing: tokio::sync::Mutex<()>,
+    /// One upload or download at a time: the sync loop and Quit both upload.
+    pushing: tokio::sync::Mutex<()>,
     /// The server refused the access token: renew now instead of shortly before expiry.
     renew_now: AtomicBool,
     /// When the "sign in again" reminder was last shown.
@@ -304,13 +306,15 @@ fn refresh_tray(app: &AppHandle) -> tauri::Result<()> {
     let away = st.away.lock().unwrap().as_ref().map(|a| a.start.clone());
 
     let status = match (&s.running, &away, paused_until) {
+        // The start time, not the elapsed time: the menu is rebuilt only when something
+        // changes, so an elapsed time looked frozen ("stopped at 0:14"). The tooltip ticks.
         (Some(r), _, _) => format!(
-            "● {} ({})",
+            "● {} · since {}",
             r.item
                 .as_ref()
                 .map(label)
                 .unwrap_or_else(|| "Needs review".into()),
-            elapsed(&r.start),
+            fmt_local_hm(&r.start),
         ),
         (None, Some(left), _) => format!(
             "Away since {}: tracking resumes when you're back",
@@ -780,6 +784,9 @@ fn sign_out(app: AppHandle) -> Result<(), String> {
 
 async fn pull(app: &AppHandle, api: &Api<'_>, cfg: &Config) -> Result<(), ApiError> {
     let st = app.state::<AppState>();
+    // Not during an upload: an entry created meanwhile would be missing from the list and
+    // taken for one deleted on the server.
+    let _one = st.pushing.lock().await;
     let catalog = api.catalog(&cfg.org).await?;
     let since = fmt_time(chrono::Utc::now() - chrono::Duration::days(PULL_DAYS));
     let entries = api.entries_since(cfg, &since).await?;
@@ -788,7 +795,10 @@ async fn pull(app: &AppHandle, api: &Api<'_>, cfg: &Config) -> Result<(), ApiErr
         if let Ok(s) = serde_json::to_string(&catalog) {
             let _ = db::kv_set(&db, "catalog", &s);
         }
-        db::merge_remote(&mut db, &entries).map_err(|e| ApiError::Rejected(e.to_string()))?;
+        // One page of up to PULL_LIMIT: complete unless it is full.
+        let complete = (entries.len() < api::PULL_LIMIT).then_some(since.as_str());
+        db::merge_remote(&mut db, &entries, complete)
+            .map_err(|e| ApiError::Rejected(e.to_string()))?;
         let _ = db::prune(&db, &since);
     }
     *st.catalog.lock().unwrap() = catalog;
@@ -826,6 +836,9 @@ pub(crate) async fn refresh_catalog(app: &AppHandle) {
 
 async fn push(app: &AppHandle, api: &Api<'_>, cfg: &Config) -> Result<(), ApiError> {
     let st = app.state::<AppState>();
+    // One at a time: Quit's last upload ran next to the sync loop's, both created the same
+    // new entries, and the server had them twice (30 Dec 2026).
+    let _one = st.pushing.lock().await;
     let dirty = db::dirty(&st.db.lock().unwrap()).unwrap_or_default();
     // A boundary moved in the review changes two entries; until both are sent the server
     // may see a temporary overlap and refuse the first one. Refused rows get one more try
@@ -1210,6 +1223,7 @@ pub fn run() {
                 pending_signin: Mutex::new(None),
                 session_expired: AtomicBool::new(false),
                 renewing: tokio::sync::Mutex::new(()),
+                pushing: tokio::sync::Mutex::new(()),
                 renew_now: AtomicBool::new(false),
                 signin_reminded: Mutex::new(None),
             });

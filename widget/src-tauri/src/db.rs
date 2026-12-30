@@ -510,9 +510,35 @@ pub struct RemoteEntry {
     pub billable: bool,
 }
 
-/// Merges entries pulled from the server. Local unsynced edits always win.
-pub fn merge_remote(c: &mut Connection, entries: &[RemoteEntry]) -> rusqlite::Result<()> {
+/// Merges entries pulled from the server. Local unsynced edits always win. With `complete_since` (the list holds every entry that
+/// started since then), an entry the server no longer has is removed here too, unless it has
+/// local changes still to send: an admin's delete on the website, or a duplicate removed
+/// there, then disappears from the day review (it lingered before 0.3.8).
+pub fn merge_remote(
+    c: &mut Connection,
+    entries: &[RemoteEntry],
+    complete_since: Option<&str>,
+) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
+    if let Some(since) = complete_since {
+        let ids: std::collections::HashSet<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+        let mut q = tx.prepare(
+            "SELECT local_id, remote_id FROM entry
+             WHERE remote_id IS NOT NULL AND dirty=0 AND deleted=0 AND start >= ?",
+        )?;
+        let gone: Vec<String> = q
+            .query_map([since], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .filter_map(Result::ok)
+            .filter(|(_, remote)| !ids.contains(remote.as_str()))
+            .map(|(local, _)| local)
+            .collect();
+        drop(q);
+        for local in gone {
+            tx.execute("DELETE FROM entry WHERE local_id=?", [&local])?;
+        }
+    }
     let local_running = running(&tx)?.map(|e| e.remote_id);
     for e in entries {
         let existing: Option<i64> = tx
@@ -1193,6 +1219,45 @@ mod tests {
         kv_set(&c, ALIVE_KEY, "2026-12-27T18:00:00Z").unwrap();
         start(&mut c, "p3", None, "", true, "2026-12-28T10:30:00Z").unwrap();
         assert_eq!(all(&c)[1].end.as_deref(), Some("2026-12-28T10:30:00Z"));
+    }
+
+    #[test]
+    fn entries_deleted_on_the_server_leave_the_app_too() {
+        let mut c = mem();
+        let since = "2026-12-23T00:00:00Z";
+        let r = |id: &str, start: &str, end: &str| RemoteEntry {
+            id: id.into(),
+            project_id: Some("p".into()),
+            task_id: None,
+            description: None,
+            start: start.into(),
+            end: Some(end.into()),
+            billable: false,
+        };
+        let pulled = [
+            r("a", "2026-12-30T06:00:00Z", "2026-12-30T06:30:00Z"),
+            r("b", "2026-12-30T07:00:00Z", "2026-12-30T07:30:00Z"),
+            r("old", "2026-12-20T09:00:00Z", "2026-12-20T10:00:00Z"),
+        ];
+        merge_remote(&mut c, &pulled, Some(since)).unwrap();
+        assert_eq!(all(&c).len(), 3);
+        let remotes = |c: &Connection| -> Vec<String> {
+            all(c).into_iter().filter_map(|e| e.remote_id).collect()
+        };
+        // "b" has a local change still to send.
+        let b: String = c
+            .query_row("SELECT local_id FROM entry WHERE remote_id='b'", [], |x| {
+                x.get(0)
+            })
+            .unwrap();
+        set_entry_description(&c, &b, "edited here").unwrap();
+        // An incomplete list (a full page) never removes anything.
+        merge_remote(&mut c, &[], None).unwrap();
+        assert_eq!(remotes(&c), ["old", "a", "b"]);
+        // The server deleted "a" and "b": "a" goes, "b" waits for its change to be sent, and
+        // "old" started before the pulled window, so the list says nothing about it.
+        merge_remote(&mut c, &[], Some(since)).unwrap();
+        assert_eq!(remotes(&c), ["old", "b"]);
     }
 
     #[test]
